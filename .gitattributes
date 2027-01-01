@@ -1,0 +1,2 @@
+# SQLx embeds migration checksums in the binary.
+migrations/*.sql text eol=lf

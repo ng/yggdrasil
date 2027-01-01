@@ -68,6 +68,35 @@ Keep database data and knowledge outside worktrees. See the
 combined backups and validated deployment moves, and the
 [knowledge guide](src/knowledge/README.md) before cutover or rollback.
 
+### Neon and Windows
+
+Use Node 22.1+ and a current Rust toolchain. On Windows, install Rust and
+build-essential inside the default Ubuntu WSL2 distribution. Run npm from
+PowerShell and set `YGG_WSL_USER` to a non-root Linux account if needed.
+The launcher uses that account's home for build output and configuration.
+
+1. Link the intended branch with the Neon CLI and run `neon deploy`. Keep
+   the generated environment file private. The npm launcher reads
+   `YGG_WSL_USER` there and uses `DATABASE_URL_UNPOOLED` for migrations.
+2. Configure the **direct** endpoint with `sslmode=verify-full` in
+   `~/.config/ygg/.env` as `DATABASE_URL` for a restricted runtime role.
+   Follow the [external grants guide](src/db/README.md#external-migration-credentials)
+   and the table list in `src/db/provision.rs`. The pooled URL cannot
+   preserve scheduler sessions. SQLx does not accept libpq's `channel_binding`
+   parameter, so the migration launcher omits it and verifies the hostname.
+3. Run `npm run build`, then `npm run db:migrate`. Provision runtime grants
+   after migration. Initialize knowledge once with the owner on the first
+   host. Run `npm start` for status or `npm start -- db diagnose --json`.
+
+For multiple computers, use the same `YGG_USER` and Git remote, and a distinct
+`YGG_AGENT_NAME` per simultaneous worker (for example `yggdrasil@laptop-1`).
+The inbox and read cursor belong to an agent. Reusing a name shares them
+across sessions. Send to an already registered remote worker with
+`ygg msg send --no-spawn --to yggdrasil@laptop-1 "Ready for review"`.
+Leave off `--push` to avoid local tmux. Keep scheduler execution on one
+host. Neon shares coordination records, while worktrees, tmux and the
+[OKF corpus](src/knowledge/README.md) require separate host setup.
+
 ## Architecture
 
 ```text
@@ -138,7 +167,7 @@ One deliberate design choice: Yggdrasil is **global per user**, not per repo. On
 | `recover`   | Recover orphaned agents stuck in active states.                         |
 | `rollup`    | Per-repo activity summary over a time window.                           |
 | `reap`      | Purge stale locks / sessions. Safe to cron.                             |
-| `bar`       | Claude Code statusline generator (context pressure, cache rate, spend). |
+| `bar`       | Claude Code status line generator. See [status bars](docs/status-bar.md) for the Codex CLI provider and shared layout. |
 | `agent-tool`| Hook: record the tool an agent is about to call.                        |
 | `hook`      | Native Claude Code lifecycle hook handlers, including `SubagentStart`/`SubagentStop` tracking of native subagents. |
 

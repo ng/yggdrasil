@@ -68,6 +68,13 @@ pub async fn send_inner(
         .bind(&payload)
         .execute(pool)
         .await?;
+
+        // Inbox-only delivery is complete. A remote recipient may have no
+        // local tmux server, and an error here would invite a duplicate retry.
+        if no_spawn && !push {
+            println!("sent to {to_agent_name} (inbox)");
+            return Ok(());
+        }
     }
 
     // Detect whether the recipient has a live tmux window. Propagate tmux
