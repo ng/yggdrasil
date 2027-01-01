@@ -42,8 +42,8 @@ pub struct ChatView {
     contact: ListState,
     scroll: u16,
     notice: String,
-    loaded: bool,
-    offline: bool,
+    pub(super) loaded: bool,
+    pub(super) offline: bool,
     dirty: bool,
     // Message identities plus MVCC row versions catch claims and edits.
     revision: Option<(String, i64)>,
@@ -295,31 +295,13 @@ impl ChatView {
         self.dirty = true;
     }
 
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, me: &str, db: &str) {
-        let [nav, identity, folders, main, status, keys] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
+    pub fn render(&mut self, frame: &mut Frame, area: Rect, keys: Rect, me: &str) {
+        let [folders, main, status] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Min(0),
             Constraint::Length(1),
-            Constraint::Length(1),
         ])
         .areas(area);
-        let title = if area.width >= 94 {
-            " [C] Messages   [1] Agents   [2] Dependencies   [3] Tasks   [9] Locks   [?] Help"
-        } else {
-            " [C] Messages  1 Agents  2 DAG  3 Tasks  9 Locks  ? Help"
-        };
-        let mut header = Line::from(title).bold().cyan();
-        if header.width() + Span::raw(db).width() > area.width as usize {
-            header = Line::from(" Messages   ? Help").bold().cyan();
-        }
-        frame.render_widget(header, nav);
-        frame.render_widget(Line::from(db).right_aligned().yellow().bold(), nav);
-        frame.render_widget(
-            Line::from(vec![Span::raw("  You  ").dark_gray(), Span::raw(me).bold()]),
-            identity,
-        );
         frame.render_widget(
             Line::from(
                 FOLDERS
@@ -328,7 +310,7 @@ impl ChatView {
                     .map(|(i, name)| {
                         let label = format!(" {name} ");
                         if i == self.folder {
-                            Span::raw(label).black().on_cyan().bold()
+                            Span::raw(label).cyan().underlined().bold()
                         } else {
                             Span::raw(label).gray()
                         }
@@ -506,7 +488,7 @@ impl ChatView {
                 self.unread_count()
             ),
         };
-        frame.render_widget(Line::from(message).yellow(), status);
+        frame.render_widget(Line::from(message).gray(), status);
         frame.render_widget(Line::from(hint).cyan(), keys);
     }
 }

@@ -119,6 +119,26 @@ impl Scope {
     }
 }
 
+const DESTINATIONS: [(char, &str, ActiveView); 10] = [
+    ('C', "Messages", ActiveView::Chat),
+    ('1', "Agents", ActiveView::Dashboard),
+    ('2', "Dependencies", ActiveView::Dag),
+    ('3', "Tasks", ActiveView::Tasks),
+    ('9', "Locks", ActiveView::Locks),
+    ('5', "Logs", ActiveView::Logs),
+    ('0', "Runs", ActiveView::Runs),
+    ('G', "Grid", ActiveView::RunGrid),
+    ('N', "Nerdy", ActiveView::Nerdy),
+    ('K', "Knowledge", ActiveView::Knowledge),
+];
+
+fn destination(code: KeyCode) -> Option<ActiveView> {
+    DESTINATIONS
+        .iter()
+        .find(|(key, _, _)| KeyCode::Char(*key) == code)
+        .map(|(_, _, view)| *view)
+}
+
 impl App {
     /// Open the detail overlay over the current pane.
     pub fn open_detail(&mut self, title: impl Into<String>, body: impl Into<String>) {
@@ -387,7 +407,7 @@ fn flash_disabled() -> bool {
 impl App {
     pub fn new(agent_name: String) -> Self {
         Self {
-            active_view: ActiveView::Dashboard,
+            active_view: ActiveView::Chat,
             should_quit: false,
             dashboard: DashboardView::new(),
             dag: DagView::new(),
@@ -685,10 +705,13 @@ impl App {
             _ => {}
         }
 
-        // yggdrasil-132: help overlay open intercepts every key except
-        // ? (toggle close) and ctrl-c (quit). Sits ahead of the detail
-        // overlay gate so ? always closes whichever overlay is on top.
+        // Destination keys also work from More. Keep destructive actions modal.
         if self.help.open {
+            if let Some(view) = destination(code) {
+                self.help.close();
+                self.set_view(view);
+                return;
+            }
             match code {
                 KeyCode::Esc | KeyCode::Char('?') => self.help.close(),
                 KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
@@ -714,6 +737,10 @@ impl App {
             return;
         }
 
+        if let Some(view) = destination(code) {
+            self.set_view(view);
+            return;
+        }
         match code {
             KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
@@ -726,16 +753,6 @@ impl App {
             KeyCode::Backspace if self.active_view == ActiveView::Tasks => {
                 self.tasks.delete_begin();
             }
-            KeyCode::Char('1') => self.set_view(ActiveView::Dashboard),
-            KeyCode::Char('2') => self.set_view(ActiveView::Dag),
-            KeyCode::Char('3') => self.set_view(ActiveView::Tasks),
-            KeyCode::Char('5') => self.set_view(ActiveView::Logs),
-            KeyCode::Char('9') => self.set_view(ActiveView::Locks),
-            KeyCode::Char('0') => self.set_view(ActiveView::Runs),
-            KeyCode::Char('G') => self.set_view(ActiveView::RunGrid),
-            KeyCode::Char('N') => self.set_view(ActiveView::Nerdy),
-            KeyCode::Char('C') => self.set_view(ActiveView::Chat),
-            KeyCode::Char('K') => self.set_view(ActiveView::Knowledge),
             // yggdrasil-151: open the detail overlay populated from the
             // current pane's selected row. Per-pane adapters: Tasks
             // shows the full title + description + acceptance + design
@@ -773,8 +790,8 @@ impl App {
                 self.runs.cycle_filter();
                 let _ = self.runs.refresh(pool).await;
             }
-            KeyCode::Tab | KeyCode::Right => self.cycle_view_forward(),
-            KeyCode::BackTab | KeyCode::Left => self.cycle_view_backward(),
+            KeyCode::Tab | KeyCode::Right => self.cycle_view(1),
+            KeyCode::BackTab | KeyCode::Left => self.cycle_view(-1),
             KeyCode::Char('f') if self.active_view == ActiveView::Logs => {
                 self.logs.cycle_filter();
             }
@@ -1017,35 +1034,13 @@ impl App {
     fn set_view(&mut self, v: ActiveView) {
         self.active_view = v;
     }
-    fn cycle_view_forward(&mut self) {
-        let next = match self.active_view {
-            ActiveView::Dashboard => ActiveView::Dag,
-            ActiveView::Dag => ActiveView::Tasks,
-            ActiveView::Tasks => ActiveView::Logs,
-            ActiveView::Logs => ActiveView::Locks,
-            ActiveView::Locks => ActiveView::Runs,
-            ActiveView::Runs => ActiveView::RunGrid,
-            ActiveView::RunGrid => ActiveView::Nerdy,
-            ActiveView::Nerdy => ActiveView::Knowledge,
-            ActiveView::Chat => ActiveView::Dashboard,
-            ActiveView::Knowledge => ActiveView::Chat,
-        };
-        self.set_view(next);
-    }
-    fn cycle_view_backward(&mut self) {
-        let prev = match self.active_view {
-            ActiveView::Dashboard => ActiveView::Chat,
-            ActiveView::Knowledge => ActiveView::Nerdy,
-            ActiveView::Dag => ActiveView::Dashboard,
-            ActiveView::Tasks => ActiveView::Dag,
-            ActiveView::Logs => ActiveView::Tasks,
-            ActiveView::Locks => ActiveView::Logs,
-            ActiveView::Runs => ActiveView::Locks,
-            ActiveView::RunGrid => ActiveView::Runs,
-            ActiveView::Nerdy => ActiveView::RunGrid,
-            ActiveView::Chat => ActiveView::Knowledge,
-        };
-        self.set_view(prev);
+    fn cycle_view(&mut self, step: isize) {
+        let current = DESTINATIONS
+            .iter()
+            .position(|(_, _, view)| *view == self.active_view)
+            .unwrap();
+        let next = (current as isize + step).rem_euclid(DESTINATIONS.len() as isize);
+        self.set_view(DESTINATIONS[next as usize].2);
     }
 
     /// Paint the whole TUI into `frame`. Extracted so the run loop can call it
@@ -1066,318 +1061,93 @@ impl App {
         let toast_rows = self.visible_toast_rows();
 
         let area = frame.area();
-        if self.active_view == ActiveView::Chat {
-            self.chat
-                .render(frame, area, &self.agent_name, &self.database_label);
-            if self.help.open {
-                super::help::render(area, frame.buffer_mut(), "Chat");
-            }
-            return;
-        }
-        // yggdrasil-156: narrow-terminal collapse. Below 100 cols the wide
-        // `[1] Dashboard [2] DAG …` row wraps and the right-hand ops-stats
-        // panel crowds out the event tail. Drop both to compact equivalents.
+        let [title, nav, body, toast, footer] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(toast_rows),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+        let signal = if self.chat.offline {
+            "🔴"
+        } else if self.chat.loaded {
+            "🟢"
+        } else {
+            "🟡"
+        };
+        let badge = Line::from(format!("{signal} {} ", self.database_label)).bold();
+        let [identity, connection] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(badge.width() as u16)])
+                .areas(title);
+        frame.render_widget(
+            Line::from(vec![
+                Span::raw(" ✦ Yggdrasil ").bold().cyan(),
+                Span::raw(" /  ").dark_gray(),
+                Span::raw(&self.agent_name).gray(),
+            ]),
+            identity,
+        );
+        frame.render_widget(badge, connection);
         let narrow = area.width < NARROW_TERMINAL_THRESHOLD;
-        // yggdrasil-153: reserve toast rows above the status strip when
-        // any toasts are pending; otherwise the layout matches the
-        // pre-toast tab/hint/main/strip shape exactly.
-        let mut constraints: Vec<Constraint> = vec![
-            Constraint::Length(1), // tab row
-            Constraint::Length(1), // context-sensitive help row
-            Constraint::Min(0),    // active pane
-        ];
-        if toast_rows > 0 {
-            constraints.push(Constraint::Length(toast_rows));
-        }
-        constraints.push(Constraint::Length(3)); // global status strip
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints(constraints)
-            .split(area);
-        let strip_idx = chunks.len() - 1;
-        let toast_idx = if toast_rows > 0 {
-            Some(strip_idx - 1)
-        } else {
-            None
-        };
-
-        let tab = |label: &str, active: bool| -> Span<'static> {
-            if active {
-                Span::styled(
-                    format!(" {label} "),
-                    Style::default().fg(Color::Black).bg(Color::Cyan),
-                )
+        let mut tabs = Vec::new();
+        for (key, label, view) in DESTINATIONS {
+            let active = self.active_view == view;
+            if !active && (area.width < 74 || matches!(key, '5' | '0' | 'G' | 'N' | 'K')) {
+                continue;
+            }
+            let tab = if narrow {
+                format!(" {key} {label} ")
             } else {
-                Span::styled(format!(" {label} "), Style::default().fg(Color::Gray))
-            }
-        };
-
-        let wide: Vec<Span<'static>> = vec![
-            tab("[1] Dashboard", self.active_view == ActiveView::Dashboard),
-            tab("[2] DAG", self.active_view == ActiveView::Dag),
-            tab("[3] Tasks", self.active_view == ActiveView::Tasks),
-            tab("[5] Logs", self.active_view == ActiveView::Logs),
-            tab("[9] Locks", self.active_view == ActiveView::Locks),
-            tab("[0] Runs", self.active_view == ActiveView::Runs),
-            tab("[G] Grid", self.active_view == ActiveView::RunGrid),
-            tab("[N] Nerdy", self.active_view == ActiveView::Nerdy),
-            {
-                let unread = self.chat.unread_count();
-                let label = if unread > 0 && self.active_view != ActiveView::Chat {
-                    format!("[C] Messages ({unread})")
-                } else {
-                    "[C] Messages".into()
-                };
-                tab(&label, self.active_view == ActiveView::Chat)
-            },
-            tab("[K] Knowledge", self.active_view == ActiveView::Knowledge),
-        ];
-        // The full row outgrew the 100-column threshold (and grows with the
-        // unread count), so fall back to compact tabs whenever it would clip.
-        let badge = Span::styled(
-            self.database_label.as_str(),
-            Style::default().fg(Color::Cyan).bold(),
-        );
-        let badge_width = badge.width();
-        let show_badge = badge_width > 0 && badge_width + 31 <= chunks[0].width as usize;
-        let wide_width = wide.iter().map(Span::width).sum::<usize>()
-            + if show_badge { badge_width + 1 } else { 0 };
-        let tabs: Vec<Span<'static>> = if narrow || wide_width > chunks[0].width as usize {
-            // Compact tabs: just the activator digit/letter. The full label
-            // moves to the help row's pane_hint, which already shows the
-            // active view's affordances.
-            [
-                ("1", ActiveView::Dashboard),
-                ("2", ActiveView::Dag),
-                ("3", ActiveView::Tasks),
-                ("5", ActiveView::Logs),
-                ("9", ActiveView::Locks),
-                ("0", ActiveView::Runs),
-                ("G", ActiveView::RunGrid),
-                ("N", ActiveView::Nerdy),
-                ("C", ActiveView::Chat),
-                ("K", ActiveView::Knowledge),
-            ]
-            .iter()
-            .map(|(k, v)| tab(k, self.active_view == *v))
-            .collect()
-        } else {
-            wide
-        };
-        frame.render_widget(Line::from(tabs), chunks[0]);
-        if show_badge {
-            frame.render_widget(Line::from(badge).right_aligned(), chunks[0]);
+                format!(" [{key}] {label} ")
+            };
+            tabs.push(if active {
+                Span::raw(tab).black().on_cyan().bold()
+            } else {
+                Span::raw(tab).gray()
+            });
         }
-
-        let nav_span = Span::styled(
-            "  q=quit  ←→/tab=nav  Enter=detail  ",
-            Style::default().fg(Color::DarkGray),
-        );
+        tabs.push(Span::raw(" ? More ").cyan());
+        frame.render_widget(Line::from(tabs), nav);
         let pane_hint = match self.active_view {
-            ActiveView::Dashboard => "m=message  S=sessions  w=workers",
-            ActiveView::Dag => {
-                "m=contact  Enter=detail  n=add  ⌫=delete  s=sort  a=agent  f=focus  c=clear"
-            }
-            ActiveView::Tasks => "m=contact  Enter=detail  e=rename  r=run",
-            ActiveView::Logs => "f=filter  Enter=detail",
-            ActiveView::Locks => "m=contact holder  r=release mine",
+            ActiveView::Dashboard => "↑↓ Select   m Message   S Sessions   w Workers",
+            ActiveView::Dag => "↑↓ Select   Enter Details   m Contact   s Sort   f Focus",
+            ActiveView::Tasks => "↑↓ Select   Enter Details   m Contact   e Rename   r Run",
+            ActiveView::Logs => "↑↓ Select   Enter Details   f Filter",
+            ActiveView::Locks => "↑↓ Select   m Contact holder   r Release mine",
             ActiveView::Runs => "↑↓ select  ·  f=cycle filter (all/live/terminal)",
             ActiveView::RunGrid => {
                 "↑↓ select  ·  rows=tasks  ·  cols=recent attempts (newest left)"
             }
             ActiveView::Nerdy => "pool / tables / hooks (read-only deep-dive)",
-            ActiveView::Chat => unreachable!(),
+            ActiveView::Chat => "",
             ActiveView::Knowledge => {
                 "↑↓ select  ·  Enter=open/close  ·  PgUp/PgDn=scroll  ·  S=scope"
             }
         };
-        // yggdrasil-134: scope chip on the right of the help row makes
-        // the current scope (repo / all) and the toggle key visible.
-        let scope_chip = Span::styled(
-            format!("  scope: {}  S=toggle  ?=help", self.scope.label()),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        );
-        let hint_line = Line::from(vec![
-            nav_span,
-            Span::styled(
-                pane_hint.to_string(),
-                Style::default()
-                    .fg(Color::DarkGray)
-                    .add_modifier(Modifier::ITALIC),
-            ),
-            scope_chip,
-        ]);
-        frame.render_widget(hint_line, chunks[1]);
-
-        match self.active_view {
-            ActiveView::Dashboard => self.dashboard.render(frame, chunks[2]),
-            ActiveView::Dag => self.dag.render(frame, chunks[2]),
-            ActiveView::Tasks => self.tasks.render(frame, chunks[2]),
-            ActiveView::Logs => self.logs.render(frame, chunks[2]),
-            ActiveView::Locks => self.locks.render(frame, chunks[2]),
-            ActiveView::Runs => self.runs.render(frame, chunks[2]),
-            ActiveView::RunGrid => self.run_grid.render(frame, chunks[2]),
-            ActiveView::Nerdy => self.nerdy.render(frame, chunks[2]),
-            ActiveView::Chat => unreachable!(),
-            ActiveView::Knowledge => self.knowledge.render(frame, chunks[2]),
-        }
-
-        // Render any pending toasts above the persistent status strip.
-        if let Some(idx) = toast_idx {
-            render_toasts(frame, chunks[idx], &self.toasts);
-        }
-
-        // Global status strip — two columns at wide widths (events left,
-        // orchestration stats right); single-column at narrow widths so the
-        // 34-col ops panel doesn't crowd out the event tail. yggdrasil-156.
-        let strip_constraints: &[Constraint] = if narrow {
-            &[Constraint::Min(0)]
-        } else {
-            &[Constraint::Min(40), Constraint::Length(34)]
-        };
-        let strip = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints(strip_constraints)
-            .split(chunks[strip_idx]);
-
-        let event_lines: Vec<Line> = self
-            .status_tail
-            .iter()
-            .map(|(ts, kind, detail)| {
-                let (glyph, color) = event_glyph(kind);
+        if self.active_view != ActiveView::Chat {
+            frame.render_widget(
                 Line::from(vec![
-                    Span::styled(ts.clone(), Style::default().fg(Color::DarkGray)),
-                    Span::raw(" "),
-                    Span::styled(format!("{glyph} "), Style::default().fg(color)),
-                    Span::styled(format!("{kind:<18}"), Style::default().fg(color)),
-                    Span::raw(" "),
-                    Span::styled(detail.clone(), Style::default().fg(Color::Gray)),
-                ])
-            })
-            .collect();
-        let events_panel = ratatui::widgets::Paragraph::new(event_lines).block(
-            ratatui::widgets::Block::default()
-                .borders(ratatui::widgets::Borders::TOP)
-                .title(" events "),
-        );
-        frame.render_widget(events_panel, strip[0]);
-
-        let s = &self.ops_stats;
-        // yggdrasil-152: REVERSED for two paint passes when the cell value
-        // moved between refreshes. Helper closure so each cell adds the
-        // modifier conditionally without scattering the same style match.
-        let with_flash = |base: Style, flashing: bool| -> Style {
-            if flashing {
-                base.add_modifier(Modifier::REVERSED)
-            } else {
-                base
-            }
-        };
-        let stuck_line = if s.agents_stuck > 0 {
-            Line::from(vec![
-                Span::styled(
-                    "  ⚠ ",
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!("{} stuck", s.agents_stuck),
-                    with_flash(
-                        Style::default()
-                            .fg(Color::Yellow)
-                            .add_modifier(Modifier::BOLD),
-                        self.flash.is_flashing_stuck(),
-                    ),
-                ),
-            ])
-        } else {
-            Line::from(vec![Span::styled(
-                format!("  db {}ms", s.db_ms),
-                Style::default().fg(Color::DarkGray),
-            )])
-        };
-
-        // yggdrasil-177: pool saturation + event throughput on a fourth
-        // line so "is anything broken right now" resolves without leaving
-        // the dashboard. Color-flips when pool gets hot (≥75% saturated).
-        let pool_saturated = s.pool_max > 0 && (s.pool_used as f64 / s.pool_max as f64) >= 0.75;
-        let pool_color = if pool_saturated {
-            Color::Yellow
-        } else {
-            Color::DarkGray
-        };
-        let db_line = Line::from(vec![
-            Span::styled(
-                format!("  pool {}/{} ", s.pool_used, s.pool_max),
-                Style::default().fg(pool_color),
-            ),
-            Span::styled(
-                format!("· {}/m", s.events_per_min),
-                Style::default().fg(Color::DarkGray),
-            ),
-        ]);
-        // yggdrasil-150: 10-glyph sparkline of recent alive-count history,
-        // appended to the "● live" row so liveness trend is one glance.
-        let alive_spark = self.alive_history.glyphs(10);
-        let mut stats_lines = vec![
-            Line::from(vec![
-                Span::styled("  ● ", Style::default().fg(Color::Green)),
-                Span::styled(
-                    format!("{} live", s.agents_alive),
-                    with_flash(
-                        Style::default().add_modifier(Modifier::BOLD),
-                        self.flash.is_flashing_alive(),
-                    ),
-                ),
-                Span::styled(format!(" {alive_spark}"), Style::default().fg(Color::Green)),
-                Span::styled(
-                    format!(" / {} sessions", s.live_sessions),
-                    with_flash(
-                        Style::default().fg(Color::DarkGray),
-                        self.flash.is_flashing_sessions(),
-                    ),
-                ),
-            ]),
-            Line::from(vec![
-                Span::styled("  ▶ ", Style::default().fg(Color::Cyan)),
-                Span::styled(
-                    format!("{} tasks running", s.tasks_running),
-                    with_flash(
-                        Style::default().add_modifier(Modifier::BOLD),
-                        self.flash.is_flashing_tasks(),
-                    ),
-                ),
-            ]),
-            stuck_line,
-            db_line,
-        ];
-        // yggdrasil-148: append the burn-rate line when cost displays
-        // are not hidden. Stays in the orchestration panel so the chrome
-        // doesn't grow another row.
-        if !cost_hidden() {
-            stats_lines.push(Line::from(vec![
-                Span::styled("  $ ", Style::default().fg(Color::Magenta)),
-                Span::styled(
-                    format_tokens_per_min(s.tokens_per_min),
-                    Style::default().add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!(" · today ${:.2}", s.cost_today_usd),
-                    Style::default().fg(Color::DarkGray),
-                ),
-            ]));
-        }
-        if !narrow {
-            let stats_panel = ratatui::widgets::Paragraph::new(stats_lines).block(
-                ratatui::widgets::Block::default()
-                    .borders(ratatui::widgets::Borders::TOP)
-                    .title(" orchestration "),
+                    Span::raw(" q Quit   ? More   ").gray(),
+                    Span::raw(pane_hint).cyan(),
+                ]),
+                footer,
             );
-            frame.render_widget(stats_panel, strip[1]);
         }
+        match self.active_view {
+            ActiveView::Dashboard => self.dashboard.render(frame, body),
+            ActiveView::Dag => self.dag.render(frame, body),
+            ActiveView::Tasks => self.tasks.render(frame, body),
+            ActiveView::Logs => self.logs.render(frame, body),
+            ActiveView::Locks => self.locks.render(frame, body),
+            ActiveView::Runs => self.runs.render(frame, body),
+            ActiveView::RunGrid => self.run_grid.render(frame, body),
+            ActiveView::Nerdy => self.nerdy.render(frame, body),
+            ActiveView::Chat => self.chat.render(frame, body, footer, &self.agent_name),
+            ActiveView::Knowledge => self.knowledge.render(frame, body),
+        }
+
+        render_toasts(frame, toast, &self.toasts);
         // Decay the flash counters after the paint that consumed them. One
         // flash mark = N full paints, regardless of refresh cadence.
         self.flash.tick_paint();
@@ -1417,9 +1187,7 @@ impl App {
     }
 }
 
-/// Width threshold below which the global TUI chrome collapses to a
-/// single-column compact form. Picked empirically: 100 cols is the
-/// narrowest the wide tab row + 34-col ops panel render without overlap.
+/// Switch to compact key labels on narrower terminals.
 pub const NARROW_TERMINAL_THRESHOLD: u16 = 100;
 
 /// Render the current toast queue stacked oldest-on-top into `area`.
@@ -1481,30 +1249,6 @@ fn render_detail_overlay(frame: &mut Frame, area: Rect, overlay: &DetailOverlay)
         .block(block)
         .wrap(ratatui::widgets::Wrap { trim: false });
     frame.render_widget(para, rect);
-}
-
-/// Glyph + color for an event kind — mirrors src/cli/logs_cmd.rs::kind_style.
-fn event_glyph(kind: &str) -> (&'static str, Color) {
-    match kind {
-        "node_written" => ("●", Color::Green),
-        "lock_acquired" => ("⚿", Color::Yellow),
-        "lock_released" => ("○", Color::DarkGray),
-        "digest_written" => ("◈", Color::Cyan),
-        "similarity_hit" => ("≈", Color::Blue),
-        "correction_detected" => ("✗", Color::Red),
-        "hook_fired" => ("▸", Color::Yellow),
-        "embedding_call" => ("⚡", Color::Cyan),
-        "task_created" => ("✚", Color::Green),
-        "task_status_changed" => ("◆", Color::Yellow),
-        "remembered" => ("♦", Color::Blue),
-        "embedding_cache_hit" => ("⚡", Color::Green),
-        "classifier_decision" => ("⚖", Color::Cyan),
-        "scoring_decision" => ("·", Color::Gray),
-        "redaction_applied" => ("✂", Color::Red),
-        "hit_referenced" => ("✓", Color::Green),
-        "agent_state_changed" => ("↪", Color::Blue),
-        _ => ("·", Color::Gray),
-    }
 }
 
 /// Boot reconciliation. Cross-check the workers table against live tmux
@@ -1617,7 +1361,7 @@ fn short_status_detail(p: &serde_json::Value) -> String {
 
 /// Use only the endpoint class and the database reported by PostgreSQL.
 /// Never format the connection string or its credentials for display.
-fn database_label(options: &sqlx::postgres::PgConnectOptions, database: &str) -> String {
+fn database_label(options: &sqlx::postgres::PgConnectOptions) -> String {
     let host = options
         .get_host()
         .trim_end_matches('.')
@@ -1636,23 +1380,12 @@ fn database_label(options: &sqlx::postgres::PgConnectOptions, database: &str) ->
     } else {
         "Remote"
     };
-    let mut name: String = database
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(20)
-        .collect();
-    if name.len() < database.len() {
-        name.push('…');
-    }
-    format!("{kind} · {name} ")
+    kind.to_owned()
 }
 
 /// Run the TUI event loop.
 pub async fn run(pool: &PgPool, config: &AppConfig) -> Result<(), anyhow::Error> {
-    let database: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(pool)
-        .await?;
-    let label = database_label(&pool.connect_options(), &database);
+    let label = database_label(&pool.connect_options());
     terminal::enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
@@ -1670,7 +1403,6 @@ pub async fn run(pool: &PgPool, config: &AppConfig) -> Result<(), anyhow::Error>
     let mut workers_started = false;
     let mut app = App::new(crate::host::local_name(agent_name));
     app.database_label = label;
-    app.active_view = ActiveView::Chat;
 
     // Decouple refresh from input. Previously every keypress triggered
     // a full DB refresh cascade (~hundreds of ms) before the
@@ -1706,58 +1438,65 @@ pub async fn run(pool: &PgPool, config: &AppConfig) -> Result<(), anyhow::Error>
                 .unwrap_or(true);
 
         if need_refresh {
-            // Keep the inbox badge current without loading operations data in Messages.
-            if app.active_view != ActiveView::Chat {
+            app.chat.refresh(pool, &app.agent_name).await;
+            if app.active_view == ActiveView::Nerdy && !app.chat.offline {
                 app.refresh_status_tail(pool).await;
-                app.chat.refresh(pool, &app.agent_name).await;
             }
-            match app.active_view {
-                ActiveView::Dashboard => {
-                    if !workers_started {
-                        workers_started = true;
-                        let watcher =
-                            crate::watcher::Watcher::new(pool.clone(), config.clone()).quiet();
-                        let workers = pool.clone();
-                        tokio::spawn(async move {
-                            if let Err(e) = reconcile_workers(&workers).await {
-                                tracing::warn!(error=%e,"worker reconciliation failed");
+            if !app.chat.offline || app.active_view == ActiveView::Knowledge {
+                let result: anyhow::Result<()> = async {
+                    match app.active_view {
+                        ActiveView::Dashboard => {
+                            if !workers_started {
+                                workers_started = true;
+                                let watcher =
+                                    crate::watcher::Watcher::new(pool.clone(), config.clone())
+                                        .quiet();
+                                let workers = pool.clone();
+                                tokio::spawn(async move {
+                                    if let Err(e) = reconcile_workers(&workers).await {
+                                        tracing::warn!(error=%e,"worker reconciliation failed");
+                                    }
+                                    if let Err(e) = watcher.run().await {
+                                        tracing::warn!(error=%e,"dashboard watcher exited");
+                                    }
+                                });
                             }
-                            if let Err(e) = watcher.run().await {
-                                tracing::warn!(error=%e,"dashboard watcher exited");
-                            }
-                        });
+                            app.dashboard.refresh(pool).await?;
+                        }
+                        ActiveView::Dag => {
+                            app.dag.refresh(pool).await?;
+                        }
+                        ActiveView::Tasks => {
+                            app.tasks.refresh(pool).await?;
+                        }
+                        ActiveView::Logs => {
+                            app.logs.refresh(pool).await?;
+                        }
+                        ActiveView::Locks => {
+                            app.locks.refresh(pool, config.lock_ttl_secs).await?;
+                        }
+                        ActiveView::Runs => {
+                            app.runs.refresh(pool).await?;
+                        }
+                        ActiveView::RunGrid => {
+                            app.run_grid.refresh(pool).await?;
+                        }
+                        ActiveView::Nerdy => {
+                            app.nerdy.update_ops(&app.ops_stats);
+                            app.nerdy.refresh(pool).await?;
+                        }
+                        ActiveView::Chat => {}
+                        ActiveView::Knowledge => {
+                            // File-backed, no pool. Walks the corpus off-thread on
+                            // its own slower cadence; a view switch forces one.
+                            app.knowledge.refresh(app.scope, view_changed);
+                        }
                     }
-                    app.dashboard.refresh(pool).await?;
+                    Ok(())
                 }
-                ActiveView::Dag => {
-                    app.dag.refresh(pool).await?;
-                }
-                ActiveView::Tasks => {
-                    app.tasks.refresh(pool).await?;
-                }
-                ActiveView::Logs => {
-                    app.logs.refresh(pool).await?;
-                }
-                ActiveView::Locks => {
-                    app.locks.refresh(pool, config.lock_ttl_secs).await?;
-                }
-                ActiveView::Runs => {
-                    app.runs.refresh(pool).await?;
-                }
-                ActiveView::RunGrid => {
-                    app.run_grid.refresh(pool).await?;
-                }
-                ActiveView::Nerdy => {
-                    app.nerdy.update_ops(&app.ops_stats);
-                    app.nerdy.refresh(pool).await?;
-                }
-                ActiveView::Chat => {
-                    app.chat.refresh(pool, &app.agent_name).await;
-                }
-                ActiveView::Knowledge => {
-                    // File-backed, no pool. Walks the corpus off-thread on
-                    // its own slower cadence; a view switch forces one.
-                    app.knowledge.refresh(app.scope, view_changed);
+                .await;
+                if result.is_err() {
+                    app.chat.offline = true;
                 }
             }
             redraw = true;
@@ -1834,19 +1573,29 @@ mod database_label_tests {
                 .username("private")
                 .password("secret");
             let mut app = App::new("test".into());
-            app.database_label = database_label(&options, "ygg");
-            assert_eq!(app.database_label, format!("{kind} · ygg "));
-            for width in [80, 160] {
-                let mut term =
-                    Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
-                term.draw(|frame| app.draw_for_test(frame)).unwrap();
-                let row: String = (0..width)
-                    .map(|x| term.backend().buffer()[(x, 0)].symbol())
-                    .collect();
-                assert!(
-                    row.contains(app.database_label.trim()) && row.contains('K'),
-                    "{row}"
-                );
+            app.database_label = database_label(&options);
+            assert_eq!(app.database_label, kind);
+            for (loaded, offline, signal) in [
+                (false, false, "🟡"),
+                (true, false, "🟢"),
+                (true, true, "🔴"),
+            ] {
+                app.chat.loaded = loaded;
+                app.chat.offline = offline;
+                for width in [80, 160] {
+                    let mut term =
+                        Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
+                    term.draw(|frame| app.draw_for_test(frame)).unwrap();
+                    let row: String = (0..width)
+                        .map(|x| term.backend().buffer()[(x, 0)].symbol())
+                        .collect();
+                    assert!(
+                        row.split_whitespace().rev().take(2).collect::<Vec<_>>() == [kind, signal]
+                            && !row.contains("private")
+                            && !row.contains("secret"),
+                        "{row}"
+                    );
+                }
             }
         }
     }

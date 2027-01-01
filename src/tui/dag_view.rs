@@ -129,21 +129,26 @@ impl DagView {
     // since we're scoped to the current-cwd repo.
     pub fn set_agent(&mut self, _name: String) {}
 
-    pub fn scroll_up(&mut self) {
-        if self.rows.is_empty() {
-            return;
-        }
-        let i = self.state.selected().unwrap_or(0);
-        self.state
-            .select(Some(if i == 0 { self.rows.len() - 1 } else { i - 1 }));
+    fn move_selection(&mut self, forward: bool) {
+        let len = self.rows.len();
+        let start = self.state.selected().unwrap_or(0);
+        let next = (1..=len)
+            .map(|step| {
+                if forward {
+                    (start + step) % len
+                } else {
+                    (start + len - step) % len
+                }
+            })
+            .find(|&i| matches!(self.rows[i], RenderRow::Task { .. }));
+        self.state.select(next);
     }
 
+    pub fn scroll_up(&mut self) {
+        self.move_selection(false);
+    }
     pub fn scroll_down(&mut self) {
-        if self.rows.is_empty() {
-            return;
-        }
-        let i = self.state.selected().unwrap_or(0);
-        self.state.select(Some((i + 1) % self.rows.len()));
+        self.move_selection(true);
     }
 
     pub fn cycle_sort(&mut self) {
@@ -520,19 +525,22 @@ impl DagView {
             }
         }
 
+        let previous = self.selected_task().map(|(t, _)| t.task_id);
+        let selection = rows
+            .iter()
+            .position(|row| matches!(row, RenderRow::Task{task,..} if Some(task.task_id)==previous))
+            .or_else(|| {
+                rows.iter()
+                    .position(|row| matches!(row, RenderRow::Task { .. }))
+            });
         self.rows = rows;
-
-        if self.rows.is_empty() {
-            self.state.select(None);
-        } else if self.state.selected().unwrap_or(0) >= self.rows.len() {
-            self.state.select(Some(0));
-        }
+        self.state.select(selection);
         Ok(())
     }
 
     pub fn render(&mut self, frame: &mut Frame, area: Rect) {
         let title = format!(
-            " Dependencies · m=contact — {} open across all repos  ·  sort: {}  (s=sort · a=agent · f=focus · c=clear){} ",
+            " {} open · All repos  /  Sort by {}{} ",
             self.rows
                 .iter()
                 .filter(|r| matches!(r, RenderRow::Task { .. }))
@@ -590,7 +598,7 @@ impl DagView {
                     Span::styled(
                         format!("  ▸ {name}"),
                         Style::default()
-                            .fg(Color::Magenta)
+                            .fg(Color::Cyan)
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
@@ -712,22 +720,32 @@ impl DagView {
             title
         };
 
-        // Split: dep tree panel on top, task list on bottom.
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(7), Constraint::Percentage(60)])
-            .split(area);
-
-        self.render_dep_tree(frame, chunks[0]);
+        let linked = self.selected_task().is_some_and(|(t, _)| {
+            self.blockers_of.contains_key(&t.task_id) || self.children_of.contains_key(&t.task_id)
+        });
+        let list_area = if linked && area.width >= 100 {
+            let [list, inspector] =
+                Layout::horizontal([Constraint::Percentage(60), Constraint::Percentage(40)])
+                    .areas(area);
+            self.render_dep_tree(frame, inspector);
+            list
+        } else if linked && area.height >= 18 {
+            let [list, inspector] =
+                Layout::vertical([Constraint::Min(0), Constraint::Length(7)]).areas(area);
+            self.render_dep_tree(frame, inspector);
+            list
+        } else {
+            area
+        };
 
         let list = List::new(items)
             .block(Block::default().borders(Borders::ALL).title(title))
             .highlight_style(
                 Style::default()
-                    .bg(Color::DarkGray)
+                    .bg(Color::Rgb(34, 58, 79))
                     .add_modifier(Modifier::BOLD),
             );
-        frame.render_stateful_widget(list, chunks[1], &mut self.state);
+        frame.render_stateful_widget(list, list_area, &mut self.state);
 
         // Detail overlay floats over the full area.
         if self.detail_open {

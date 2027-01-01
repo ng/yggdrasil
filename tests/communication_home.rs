@@ -11,7 +11,7 @@ use ygg::{
 
 fn paint(view: &mut ChatView, me: &str, width: u16) -> String {
     let mut term = Terminal::new(TestBackend::new(width, 20)).unwrap();
-    term.draw(|f| view.render(f, f.area(), me, "Neon · ygg"))
+    term.draw(|f| view.render(f, f.area(), Default::default(), me))
         .unwrap();
     let buf = term.backend().buffer();
     (0..20)
@@ -38,10 +38,7 @@ async fn communication_home_keeps_replies_direct_and_leases_owned() {
     assert_eq!(view.unread_count(), 1);
     for width in [80, 132] {
         let text = paint(&mut view, &me, width);
-        assert!(
-            text.contains("Neon · ygg") && text.contains("First note"),
-            "{text}"
-        );
+        assert!(text.contains("First note"), "{text}");
     }
     for k in [Enter, Char('r'), Char('o'), Char('k'), Enter] {
         assert!(view.key(k, &pool, &me).await);

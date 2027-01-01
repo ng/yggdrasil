@@ -100,7 +100,7 @@ host. Neon shares coordination records, while worktrees, tmux and the
 ## Communication dashboard
 
 Open `ygg dash` (or `ygg dashboard`) for recent messages. The header
-shows your database and sender identity. The shared feed is visible to
+shows your sender identity and database provider (🟡 checking, 🟢 connected, 🔴 refresh failed). The shared feed is visible to
 agents using the same Yggdrasil user. Reading a message leaves it available
 to the recipient's prompt hook.
 

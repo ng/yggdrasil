@@ -221,16 +221,23 @@ impl TasksView {
                 grouped.push(TaskRow::Task { prefix: p, task: t });
             }
         }
+        let previous = self.selected_task().map(|(t, _)| t.task_id);
+        let selection = grouped
+            .iter()
+            .position(|row| matches!(row,TaskRow::Task {task,..} if Some(task.task_id)==previous))
+            .or_else(|| {
+                grouped
+                    .iter()
+                    .position(|row| matches!(row, TaskRow::Task { .. }))
+            });
         self.rows = grouped;
+        self.state.select(selection);
 
         if self.rows.is_empty() {
             self.last_status = format!(
                 "no ready tasks in any of {} registered repo(s)",
                 repos.len()
             );
-            self.state.select(None);
-        } else if self.state.selected().unwrap_or(0) >= self.rows.len() {
-            self.state.select(Some(self.rows.len() - 1));
         }
         Ok(())
     }
@@ -297,7 +304,7 @@ impl TasksView {
 
     pub fn render(&mut self, frame: &mut Frame, area: Rect) {
         let base = format!(
-            " Unblocked tasks · {} · m=contact ",
+            " Unblocked tasks · {} · All repos ",
             self.rows
                 .iter()
                 .filter(|r| matches!(r, TaskRow::Task { .. }))
