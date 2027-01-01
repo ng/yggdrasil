@@ -109,7 +109,10 @@ Host counts use explicit machine identities. Messages and Fleet start no watcher
 
 | Key | Action |
 | --- | --- |
-| `f` | Cycle Recent, Inbox, Sent and Broadcasts |
+| `←` / `→` or `F` / `f` | Switch Recent, Inbox, Sent and Broadcasts |
+| `Enter` | Read the latest 100 direct messages between the pair in time order, or open a single broadcast |
+| `Home` / `End` / `Esc` | Jump to the beginning / latest message / return to the folder |
+| `Tab` / `Shift+Tab` | Cycle primary views |
 | `c` | Find an agent by name or host, then press Enter to compose |
 | `r` | Reply directly to the other participant |
 | `b` / `a` | Write a broadcast / claim a selected broadcast |

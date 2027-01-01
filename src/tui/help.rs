@@ -31,7 +31,7 @@ pub const GLOBAL_KEYS: &[KeyHint] = &[
         effect: "Logs · Runs · Grid · Nerdy · Knowledge",
     },
     KeyHint {
-        keys: "Tab / ←→",
+        keys: "Tab / Shift-Tab",
         effect: "cycle view forward / backward",
     },
     KeyHint {
@@ -215,7 +215,7 @@ pub fn pane_keys(active: &str) -> &'static [KeyHint] {
         }],
         "Chat" => &[
             KeyHint {
-                keys: "f",
+                keys: "← → / F f",
                 effect: "cycle Recent, Inbox, Sent and Broadcasts",
             },
             KeyHint {
@@ -236,7 +236,7 @@ pub fn pane_keys(active: &str) -> &'static [KeyHint] {
             },
             KeyHint {
                 keys: "Enter",
-                effect: "read message (↑↓ to scroll)",
+                effect: "open conversation (↑↓ scroll, Esc back)",
             },
             KeyHint {
                 keys: "/",

@@ -32,6 +32,10 @@ enum Mode {
 #[derive(Default)]
 pub struct ChatView {
     messages: Vec<Message>,
+    thread: Vec<Message>,
+    follow_latest: bool,
+    anchor: Option<Uuid>,
+    max_scroll: u16,
     contacts: Vec<(String, DateTime<Utc>)>,
     mode: Mode,
     folder: usize,
@@ -90,6 +94,7 @@ impl ChatView {
             .collect()
     }
     pub fn write(&mut self, to: Option<String>, draft: String) {
+        self.thread.clear();
         self.mode = Mode::Write(to);
         self.draft = draft;
         self.notice.clear();
@@ -102,13 +107,43 @@ impl ChatView {
                 Some(m.sender.clone())
             };
             if let Some(name) = target {
-                self.write(Some(name), String::new())
+                if !self.thread.is_empty() && (m.sender == me || m.recipient.as_deref() == Some(me))
+                {
+                    self.mode = Mode::Write(Some(name));
+                    self.draft.clear();
+                    self.notice.clear();
+                } else {
+                    self.write(Some(name), String::new())
+                }
             } else {
                 self.notice = "Use b for a new broadcast".into();
             }
         }
     }
+    async fn load_thread(&mut self, pool: &PgPool) -> Result<(), sqlx::Error> {
+        let Some(m) = self.selected() else {
+            return Ok(());
+        };
+        let Some(to) = &m.recipient else {
+            self.thread.clear();
+            return Ok(());
+        };
+        let mut rows=sqlx::query_as::<_,Message>(
+            "SELECT e.id,e.agent_name sender,a.agent_name recipient,COALESCE(e.payload->>'body','') body,e.created_at,false pending
+             FROM events e JOIN agents a ON a.agent_id=e.recipient_agent_id
+             LEFT JOIN agents s ON s.agent_id=e.agent_id
+             WHERE e.event_kind='message' AND a.user_id=$1
+             AND COALESCE(NULLIF(e.user_id,''),s.user_id,a.user_id)=$1
+             AND ((e.agent_name=$2 AND a.agent_name=$3) OR (e.agent_name=$3 AND a.agent_name=$2))
+             ORDER BY e.created_at DESC,e.id DESC LIMIT 100")
+            .bind(user_id()).bind(&m.sender).bind(to).fetch_all(pool).await?;
+        rows.reverse();
+        self.thread = rows;
+        Ok(())
+    }
+
     fn reset(&mut self) {
+        self.thread.clear();
         self.mode = Mode::Browse;
         self.selection.select(Some(0));
         self.scroll = 0;
@@ -146,24 +181,49 @@ impl ChatView {
             .bind(user_id()).bind(me).bind(self.folder as i32).fetch_all(pool).await?;
         self.messages = rows;
         self.loaded = true;
-        self.revision = Some(head);
+
         let pos = old.and_then(|id| self.visible().iter().position(|m| m.id == id));
         if old.is_some() && pos.is_none() && matches!(self.mode, Mode::Read) {
             self.mode = Mode::Browse;
             self.notice = "Message no longer in this folder".into();
         }
         self.selection.select(Some(pos.unwrap_or(0)));
+        if matches!(self.mode, Mode::Read) {
+            self.load_thread(pool).await?;
+        }
+        self.revision = Some(head);
         Ok(())
     }
 
     pub async fn key(&mut self, code: KeyCode, pool: &PgPool, me: &str) -> bool {
         use KeyCode::*;
+        if matches!(self.mode, Mode::Browse | Mode::Read)
+            && matches!(code, Left | Right | Char('f') | Char('F'))
+        {
+            let n = FOLDERS.len();
+            self.folder = (self.folder
+                + if matches!(code, Left | Char('F')) {
+                    n - 1
+                } else {
+                    1
+                })
+                % n;
+            self.reset();
+            self.invalidate();
+            self.messages.clear();
+            self.loaded = false;
+            return true;
+        }
         match &self.mode {
             Mode::Write(to) => {
                 let to = to.clone();
                 match code {
                     Esc => {
-                        self.mode = Mode::Browse;
+                        self.mode = if self.thread.is_empty() {
+                            Mode::Browse
+                        } else {
+                            Mode::Read
+                        };
                         self.notice.clear()
                     }
                     Backspace => {
@@ -173,6 +233,15 @@ impl ChatView {
                     Enter if !self.draft.trim().is_empty() => {
                         match msg_cmd::deliver(pool, me, to.as_deref(), self.draft.trim()).await {
                             Ok(_) => {
+                                if !self.thread.is_empty() {
+                                    self.mode = Mode::Read;
+                                    self.draft.clear();
+                                    self.follow_latest = true;
+                                    self.anchor = None;
+                                    self.notice = "Reply sent".into();
+                                    self.invalidate();
+                                    return true;
+                                }
                                 self.folder = if to.is_some() { 2 } else { 3 };
                                 self.reset();
                                 self.messages.clear();
@@ -231,10 +300,33 @@ impl ChatView {
                 self.selection.select(Some(0));
             }
             Mode::Read => match code {
-                Esc | Enter => self.mode = Mode::Browse,
+                Esc | Enter => {
+                    self.thread.clear();
+                    self.mode = Mode::Browse;
+                }
+                Tab | BackTab | Char('q' | '?' | 'C' | '1' | '2' | '3' | '9') => {
+                    self.thread.clear();
+                    self.mode = Mode::Browse;
+                    return false;
+                }
                 Char('r') => self.reply(me),
-                Down => self.scroll = self.scroll.saturating_add(1),
-                Up => self.scroll = self.scroll.saturating_sub(1),
+                Down | PageDown | End => {
+                    let step = match code {
+                        End => u16::MAX,
+                        PageDown => 10,
+                        _ => 1,
+                    };
+                    self.scroll = self.scroll.saturating_add(step).min(self.max_scroll);
+                    self.follow_latest = self.scroll == self.max_scroll;
+                }
+                Up | PageUp | Home => {
+                    self.follow_latest = false;
+                    self.scroll = self.scroll.saturating_sub(match code {
+                        Home => u16::MAX,
+                        PageUp => 10,
+                        _ => 1,
+                    });
+                }
                 _ => {}
             },
             Mode::Browse => {
@@ -268,17 +360,17 @@ impl ChatView {
                         }
                     }
                     Char('/') => self.mode = Mode::Search,
-                    Char('f') => {
-                        self.folder = (self.folder + 1) % 4;
-                        self.reset();
-                        self.invalidate();
-                        self.messages.clear();
-                        self.loaded = false;
-                    }
                     Esc => self.reset(),
                     Enter if self.selected().is_some() => {
                         self.mode = Mode::Read;
                         self.scroll = 0;
+                        self.follow_latest = false;
+                        self.anchor = self.selected().map(|m| m.id);
+                        self.thread.clear();
+                        if self.load_thread(pool).await.is_err() {
+                            self.notice =
+                                "Conversation unavailable · showing selected message".into();
+                        }
                     }
                     Up | Down => {
                         let len = self.visible().len();
@@ -315,6 +407,9 @@ impl ChatView {
                             Span::raw(label).gray()
                         }
                     })
+                    .chain(std::iter::once(
+                        Span::raw("  ← → Folders   Tab Views").gray(),
+                    ))
                     .collect::<Vec<_>>(),
             ),
             folders,
@@ -394,7 +489,73 @@ impl ChatView {
                 .highlight_symbol("▌");
             frame.render_stateful_widget(list, list_area, &mut self.selection);
         }
-        if preview.width > 0 || matches!(self.mode, Mode::Read) {
+        let replying = matches!(self.mode, Mode::Write(_)) && !self.thread.is_empty();
+        let [history, composer] = Layout::vertical([
+            Constraint::Min(0),
+            Constraint::Length(if replying { 5 } else { 0 }),
+        ])
+        .areas(main);
+        if !self.thread.is_empty() && (matches!(self.mode, Mode::Read) || replying) {
+            frame.render_widget(Clear, history);
+            let mut lines = Vec::new();
+            let width = history.width.saturating_sub(2).max(1);
+            let wrap = Wrap { trim: false };
+            for msg in &self.thread {
+                if self.anchor == Some(msg.id) {
+                    self.scroll = Paragraph::new(lines.clone())
+                        .wrap(wrap)
+                        .line_count(width)
+                        .saturating_sub(2)
+                        .min(u16::MAX as usize) as u16;
+                    self.anchor = None;
+                }
+                let mine = msg.sender == me;
+                let sender = if mine { "You" } else { &msg.sender };
+                let mark = if selected.as_ref().is_some_and(|m| m.id == msg.id) {
+                    " ▸ "
+                } else {
+                    "   "
+                };
+                lines.push(Line::from(vec![
+                    Span::raw(mark).cyan(),
+                    Span::raw(sender)
+                        .bold()
+                        .fg(if mine { Color::Green } else { Color::Cyan }),
+                    Span::raw(
+                        msg.created_at
+                            .with_timezone(&Local)
+                            .format("   %d %b %H:%M")
+                            .to_string(),
+                    )
+                    .gray(),
+                ]));
+                lines.extend(msg.body.lines().map(|s| Line::raw(format!("   {s}"))));
+                lines.push(Line::raw(""));
+            }
+            let paragraph = Paragraph::new(lines).wrap(wrap);
+            self.max_scroll = paragraph
+                .line_count(width)
+                .saturating_sub(history.height.saturating_sub(2) as usize)
+                .min(u16::MAX as usize) as u16;
+            self.scroll = if self.follow_latest {
+                self.max_scroll
+            } else {
+                self.scroll.min(self.max_scroll)
+            };
+            let first = &self.thread[0];
+            let title = format!(
+                " Conversation · {} ↔ {} · Latest {} ",
+                first.sender,
+                first.recipient.as_deref().unwrap_or_default(),
+                self.thread.len()
+            );
+            frame.render_widget(
+                paragraph
+                    .scroll((self.scroll, 0))
+                    .block(Block::bordered().title(title)),
+                history,
+            );
+        } else if preview.width > 0 || matches!(self.mode, Mode::Read) {
             let full = matches!(self.mode, Mode::Read);
             let rect = if full { main } else { preview };
             frame.render_widget(Clear, rect);
@@ -453,6 +614,7 @@ impl ChatView {
                 " ↑↓ Select    Enter Write    Esc Cancel"
             }
             Mode::Write(to) => {
+                let main = if replying { composer } else { main };
                 frame.render_widget(Clear, main);
                 let title = to
                     .as_ref()
@@ -474,13 +636,13 @@ impl ChatView {
                 );
                 " Enter Send    Esc Cancel"
             }
-            Mode::Read => " ↑↓ Scroll    r Reply    Esc Back",
+            Mode::Read => " ↑↓ Scroll   Home Start   End Latest   r Reply   Esc Back",
             Mode::Search => " Enter Apply    Esc Clear",
             Mode::Browse => {
                 if area.width >= 93 {
-                    " ↑↓ Select   Enter Read   c New   r Reply   b Broadcast   a Claim   f Folder   / Search   q Quit"
+                    " ↑↓ Select   Enter Thread   c New   r Reply   b Broadcast   a Claim   / Search   q Quit"
                 } else {
-                    " ↕ Move  Enter Read  c New  r Reply  b All  f Folder  / Find  ? Help  q Quit"
+                    " ↕ Move  Enter Thread  c New  r Reply  b All  / Find  ? Help  q Quit"
                 }
             }
         };
