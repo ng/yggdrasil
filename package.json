@@ -1,8 +1,6 @@
 {
   "private": true,
   "scripts": {
-    "hooks:install": "node scripts/ygg-hooks.mjs install",
-    "hooks:remove": "node scripts/ygg-hooks.mjs remove",
     "build": "node scripts/neon-cli.mjs build",
     "start": "node scripts/neon-cli.mjs run",
     "db:migrate": "node scripts/neon-cli.mjs migrate"

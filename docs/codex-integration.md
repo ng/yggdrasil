@@ -56,17 +56,9 @@ The compact format is intentionally read-only and lossy. Use plain
 `ygg status`, `ygg dashboard`, or `ygg logs --follow` when investigating
 details.
 
-## Hook Plan
+## Native lifecycle hooks
 
-Codex supports command hooks for `SessionStart`, `UserPromptSubmit`,
-`PreToolUse`, `PreCompact`, and `Stop`, which map to Yggdrasil's current Claude
-hook responsibilities. The next implementation step is a provider adapter in
-`ygg hook`:
-
-- parse Claude and Codex hook payloads into a normalized internal shape;
-- keep current `ygg hook session-start` aliases for Claude compatibility;
-- add `ygg hook --provider codex <event>` commands for Codex installs;
-- install Codex hooks through `~/.codex/hooks.json` or project
-  `.codex/hooks.json`;
-- verify Codex hook stdout/blocking payload behavior with a local probe before
-  enabling lock and stop-check enforcement by default.
+Run `ygg hook install --codex` and review the entries in `/hooks`.
+See [lifecycle events and removal](inbox-hooks.md) and the optional
+[Yggdrasil footer](status-bar.md). The footer and hooks share the
+thread's agent name. The hooks can run independently of the footer.

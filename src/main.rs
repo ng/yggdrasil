@@ -528,7 +528,7 @@ enum Commands {
         agent: Option<String>,
     },
 
-    /// Handle Claude Code lifecycle hooks natively (replaces shell scripts)
+    /// Install, inspect and run Claude Code and Codex lifecycle hooks
     Hook {
         /// The hook event type
         #[clap(subcommand)]

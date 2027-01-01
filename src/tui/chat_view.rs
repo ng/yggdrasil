@@ -126,7 +126,7 @@ impl ChatView {
     async fn load(&mut self, pool: &PgPool, me: &str) -> Result<(), sqlx::Error> {
         let head:(String,i64)=sqlx::query_as(
             "SELECT md5(COALESCE(string_agg(e.id::text || ':' || e.xmin::text, ',' ORDER BY e.id),'')),
-             count(*) FILTER (WHERE a.agent_name=$2 AND a.user_id=$1 AND e.created_at>COALESCE(a.message_cursor,'-infinity'))
+             count(*) FILTER (WHERE a.agent_name=$2 AND a.user_id=$1 AND NOT (e.payload ? 'ygg_read_at') AND e.created_at>COALESCE(a.message_cursor,'-infinity'))
              FROM events e LEFT JOIN agents a ON a.agent_id=e.recipient_agent_id
              WHERE e.event_kind='message'")
             .bind(user_id()).bind(me).fetch_one(pool).await?;
@@ -136,7 +136,7 @@ impl ChatView {
         let old = self.selected().map(|m| m.id);
         let rows=sqlx::query_as::<_,Message>(
             "SELECT e.id,e.agent_name sender,a.agent_name recipient,COALESCE(e.payload->>'body','') body,e.created_at,
-             COALESCE(a.agent_name=$2 AND e.created_at>COALESCE(a.message_cursor,'-infinity'),false) pending
+             COALESCE(a.agent_name=$2 AND NOT (e.payload ? 'ygg_read_at') AND e.created_at>COALESCE(a.message_cursor,'-infinity'),false) pending
              FROM events e LEFT JOIN agents a ON a.agent_id=e.recipient_agent_id
              LEFT JOIN agents s ON s.agent_id=e.agent_id
              WHERE e.event_kind='message'

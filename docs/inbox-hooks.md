@@ -1,40 +1,65 @@
-# Inbox hooks for Claude Code and Codex CLI
+# Native Claude Code and Codex CLI hooks
 
-Run `npm run hooks:install` once per computer after installing a build that
-supports `ygg hook inbox`. Verify with `ygg hook inbox --help`. On Windows
-use Node 22+ and the [WSL setup](status-bar.md). The adapter runs the
-installed binary, independent of the checkout. On Unix put `ygg` on PATH.
-Set `YGG_USER` consistently across computers and use a distinct `YGG_HOST_ID`
-per computer. Windows defaults to Ubuntu-24.04, user ng and
-`/home/ng/.cargo/bin/ygg`. Set `YGG_WSL_DISTRO`, `YGG_WSL_USER` and `YGG_BIN`
-in the client environment to override them. Use a user-owned runtime connection.
+Use an installed Rust binary with a configured runtime database. Hook setup
+does not need npm, owner credentials or a database migration. The optional
+[status bars](status-bar.md) have separate installation steps.
 
-The installer copies the adapter into each client's configuration directory
-and merges three command hooks into `~/.claude/settings.json` and
-`~/.codex/hooks.json`. Existing settings and unrelated hooks are preserved.
-Restart clients. In Codex, use [`/hooks`](https://developers.openai.com/codex/hooks/)
-to review and trust the three commands before use. Inspect Claude's
-[`/hooks`](https://code.claude.com/docs/en/hooks) for the same events.
+```sh
+ygg hook install --claude --codex
+ygg hook status
+ygg hook uninstall --codex
+```
+
+Omit the client flags to target both. Rerun install after moving the binary.
+The installer updates user-level `~/.claude/settings.json` and
+`~/.codex/hooks.json`, replaces the earlier Node inbox commands and keeps
+unrelated hooks, footers and session names. Uninstall removes registrations
+and leaves identity files and database history intact. `ygg prime` registers
+the current agent and prints context. It doesn't install hooks.
+
+Under WSL the default targets are the Windows user's configuration files.
+Run from a normal Linux account. For example, in PowerShell on this PC:
+
+```powershell
+wsl.exe -d Ubuntu-24.04 -u ng --exec /home/ng/.cargo/bin/ygg hook install --claude --codex
+wsl.exe -d Ubuntu-24.04 -u ng --exec /home/ng/.cargo/bin/ygg hook status
+```
+
+Use `--windows-home /mnt/c/Users/NAME` for an alternate Windows profile or
+`--local` for Linux clients inside WSL. Native Unix installs respect
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME`. Use the same Yggdrasil user on all
+machines, and unique hostnames. Each client supplies a session ID. The hook
+reuses `ygg/<session-id>.name` under its client directory, or creates a
+unique name such as `ride@ng-codex-7f3c9a021b39`. Set the same
+`YGG_AGENT_NAME` when issuing commands for that agent.
+
+Restart the clients. Review the exact commands under [Codex /hooks](https://developers.openai.com/codex/hooks/)
+and check [Claude Code hooks](https://code.claude.com/docs/en/hooks)
+in a trusted project. A 7/7 result reports configuration only. Codex will
+skip untrusted commands. Confirm the displayed identity with
+`ygg status --agent NAME`.
 
 | Event | Behavior |
 | --- | --- |
-| SessionStart | Reuse the status bar mapping or create a unique name. Register it and report unread count. |
-| UserPromptSubmit | Include messages as untrusted JSON data in additional context. Acknowledge only the IDs written to stdout. |
-| Stop | Report outstanding messages and locks to the user without blocking, consuming messages or releasing locks. |
+| SessionStart | Register the agent and session, report the identity and unread count. |
+| UserPromptSubmit | Emit unread messages as untrusted data, then acknowledge just the emitted IDs. |
+| PreToolUse | Update activity and running task heartbeats. Acquire leases for structured file edits. Deny a conflicting edit. |
+| PostToolUse | Record execution state and renew live automatic leases. |
+| PreCompact | Save a session checkpoint with repository, last tool, running task IDs and lock keys. Return it on resume or the next prompt. Preserve manual handoffs. |
+| Stop | Set idle, release automatic leases and report unread messages and remaining locks. |
+| SessionEnd | End the session and clean up any remaining automatic leases. |
 
-The hook receives no prompt text in Rust. The adapter passes just the event
-name and agent identity. Use the supplied identity for CLI commands.
-`ygg prime` registers an agent and prints context. It does not install hooks.
-Avoid combining the inbox adapter with a second native prompt delivery hook.
+The native dispatcher reads client JSON locally. It does not persist prompts,
+transcripts, tool output or patch bodies. It derives lock keys such as
+`ride:src/main.rs` from Git root and relative path. Use the same key for
+manual coordination. Claude Edit, Write, MultiEdit, NotebookEdit and Codex
+apply_patch are covered. Shell writes and opaque tools still need manual
+locks. Database failure or timeout is best effort and cannot guarantee
+exclusion. Check connectivity before concurrent work.
 
-The hook reads at most 200 messages and limits the JSON message block to
-about 6 KB. If the first message is too large, inspect `ygg msg inbox`
-manually before marking the page read. Use `ygg msg inbox --all` for
-history. An acknowledgment means output was emitted, not that the host
-model acted on it. Failures between output and acknowledgment can cause a
-retry. Upgrade all readers before sharing an inbox. Older clients only
-understand the timestamp cursor and can redisplay acknowledged messages.
-
-To install for one client use `npm run hooks:install -- codex` or
-`npm run hooks:install -- claude`. Reinstall to update the local adapter.
-`npm run hooks:remove` unregisters both and keeps the identity files.
+Delivery is bounded to one page of 200 messages and about 6 KB of context.
+Inspect oversized messages with `ygg msg inbox` before marking the page
+read. The hook acknowledges successful output, not model processing.
+Retries can repeat messages if acknowledgment fails. Use `ygg msg inbox --all`
+for history. Upgrade all readers together because older clients only track
+timestamps. The status bars never acknowledge messages.

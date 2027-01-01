@@ -5,6 +5,8 @@ pub mod chat_cmd;
 pub mod dashboard_cmd;
 pub mod handoff_cmd;
 pub mod hook_cmd;
+pub mod hook_install;
+mod hook_session;
 pub mod init;
 pub mod init_project;
 pub mod interrupt_cmd;

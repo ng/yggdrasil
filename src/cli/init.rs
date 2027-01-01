@@ -547,19 +547,38 @@ async fn init(
 
         // Merge with existing settings if present
         let final_settings = if settings_path.exists() {
-            let existing = tokio::fs::read_to_string(&settings_path)
-                .await
-                .unwrap_or_default();
-            if let Ok(mut existing_json) = serde_json::from_str::<serde_json::Value>(&existing) {
-                // Merge hooks and statusLine into existing
-                if let Some(obj) = existing_json.as_object_mut() {
-                    obj.insert("hooks".to_string(), settings["hooks"].clone());
-                    obj.insert("statusLine".to_string(), settings["statusLine"].clone());
+            let existing = tokio::fs::read_to_string(&settings_path).await?;
+            let mut current: serde_json::Value = serde_json::from_str(&existing)?;
+            let obj = current
+                .as_object_mut()
+                .ok_or_else(|| anyhow::anyhow!("Invalid Claude settings"))?;
+            // Keep custom status lines, RTK and previously installed client hooks.
+            obj.entry("statusLine")
+                .or_insert_with(|| settings["statusLine"].clone());
+            let hooks = obj
+                .entry("hooks")
+                .or_insert(serde_json::json!({}))
+                .as_object_mut()
+                .ok_or_else(|| anyhow::anyhow!("Invalid Claude hooks"))?;
+            for (event, group) in settings["hooks"].as_object().unwrap() {
+                let entries = hooks
+                    .entry(event)
+                    .or_insert(serde_json::json!([]))
+                    .as_array_mut()
+                    .ok_or_else(|| anyhow::anyhow!("Invalid Claude hook group"))?;
+                if !entries
+                    .iter()
+                    .filter_map(|g| g["hooks"].as_array())
+                    .flatten()
+                    .any(|h| {
+                        let cmd = h["command"].as_str().unwrap_or_default();
+                        cmd.contains("ygg hook ") || cmd.contains("/ygg-hooks.mjs")
+                    })
+                {
+                    entries.extend(group.as_array().unwrap().iter().cloned());
                 }
-                existing_json
-            } else {
-                settings
             }
+            current
         } else {
             settings
         };
