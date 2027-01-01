@@ -38,7 +38,10 @@ async fn communication_home_keeps_replies_direct_and_leases_owned() {
     assert_eq!(view.unread_count(), 1);
     for width in [80, 132] {
         let text = paint(&mut view, &me, width);
-        assert!(text.contains("First note"), "{text}");
+        assert!(
+            text.contains("First note") && text.contains("→ You"),
+            "{text}"
+        );
     }
     for k in [Enter, Char('r'), Char('o'), Char('k'), Enter] {
         assert!(view.key(k, &pool, &me).await);

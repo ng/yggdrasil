@@ -21,6 +21,7 @@ use super::tasks_view::TasksView;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ActiveView {
+    Fleet,
     Dashboard,
     Dag,
     Tasks,
@@ -36,6 +37,7 @@ pub enum ActiveView {
 pub struct App {
     pub active_view: ActiveView,
     pub should_quit: bool,
+    fleet: super::fleet::Fleet,
     pub dashboard: DashboardView,
     pub dag: DagView,
     pub tasks: TasksView,
@@ -119,12 +121,13 @@ impl Scope {
     }
 }
 
-const DESTINATIONS: [(char, &str, ActiveView); 10] = [
+const DESTINATIONS: [(char, &str, ActiveView); 11] = [
     ('C', "Messages", ActiveView::Chat),
-    ('1', "Agents", ActiveView::Dashboard),
-    ('2', "Dependencies", ActiveView::Dag),
+    ('1', "Fleet", ActiveView::Fleet),
     ('3', "Tasks", ActiveView::Tasks),
     ('9', "Locks", ActiveView::Locks),
+    ('2', "Dependencies", ActiveView::Dag),
+    ('O', "Operations", ActiveView::Dashboard),
     ('5', "Logs", ActiveView::Logs),
     ('0', "Runs", ActiveView::Runs),
     ('G', "Grid", ActiveView::RunGrid),
@@ -409,6 +412,7 @@ impl App {
         Self {
             active_view: ActiveView::Chat,
             should_quit: false,
+            fleet: Default::default(),
             dashboard: DashboardView::new(),
             dag: DagView::new(),
             tasks: TasksView::new(),
@@ -814,10 +818,15 @@ impl App {
             KeyCode::Char('m')
                 if matches!(
                     self.active_view,
-                    ActiveView::Dag | ActiveView::Tasks | ActiveView::Locks | ActiveView::Dashboard
+                    ActiveView::Dag
+                        | ActiveView::Tasks
+                        | ActiveView::Locks
+                        | ActiveView::Dashboard
+                        | ActiveView::Fleet
                 ) =>
             {
                 let context = match self.active_view {
+                    ActiveView::Fleet => self.fleet.selected().map(|name| (name, String::new())),
                     ActiveView::Dashboard => self
                         .dashboard
                         .selected_agent()
@@ -959,6 +968,7 @@ impl App {
                     .await;
             }
             KeyCode::Up => match self.active_view {
+                ActiveView::Fleet => self.fleet.step(-1),
                 ActiveView::Dag => self.dag.scroll_up(),
                 ActiveView::Dashboard => match self.dashboard.focus {
                     super::dashboard::DashboardFocus::Agents => self.dashboard.select_prev(),
@@ -974,6 +984,7 @@ impl App {
                 _ => {}
             },
             KeyCode::Down => match self.active_view {
+                ActiveView::Fleet => self.fleet.step(1),
                 ActiveView::Dag => self.dag.scroll_down(),
                 ActiveView::Dashboard => match self.dashboard.focus {
                     super::dashboard::DashboardFocus::Agents => self.dashboard.select_next(),
@@ -1035,12 +1046,13 @@ impl App {
         self.active_view = v;
     }
     fn cycle_view(&mut self, step: isize) {
-        let current = DESTINATIONS
+        let primary = &DESTINATIONS[..4];
+        let next = primary
             .iter()
             .position(|(_, _, view)| *view == self.active_view)
-            .unwrap();
-        let next = (current as isize + step).rem_euclid(DESTINATIONS.len() as isize);
-        self.set_view(DESTINATIONS[next as usize].2);
+            .map(|i| (i as isize + step).rem_euclid(primary.len() as isize) as usize)
+            .unwrap_or(if step > 0 { 0 } else { primary.len() - 1 });
+        self.set_view(primary[next].2);
     }
 
     /// Paint the whole TUI into `frame`. Extracted so the run loop can call it
@@ -1076,7 +1088,20 @@ impl App {
         } else {
             "🟡"
         };
-        let badge = Line::from(format!("{signal} {} ", self.database_label)).bold();
+        let limit = usize::from(area.width.saturating_sub(24)).max(8);
+        let host = &self.database_label;
+        // database_label only admits ASCII. Preserve endpoint and DNS suffix.
+        let display = if host.len() > limit {
+            let tail = (limit / 3).min(12);
+            format!(
+                "{}…{}",
+                &host[..limit - tail - 1],
+                &host[host.len() - tail..]
+            )
+        } else {
+            host.clone()
+        };
+        let badge = Line::from(format!("{signal} {display} ")).bold();
         let [identity, connection] =
             Layout::horizontal([Constraint::Min(0), Constraint::Length(badge.width() as u16)])
                 .areas(title);
@@ -1091,9 +1116,9 @@ impl App {
         frame.render_widget(badge, connection);
         let narrow = area.width < NARROW_TERMINAL_THRESHOLD;
         let mut tabs = Vec::new();
-        for (key, label, view) in DESTINATIONS {
+        for (index, (key, label, view)) in DESTINATIONS.into_iter().enumerate() {
             let active = self.active_view == view;
-            if !active && (area.width < 74 || matches!(key, '5' | '0' | 'G' | 'N' | 'K')) {
+            if !active && (area.width < 67 || index >= 4) {
                 continue;
             }
             let tab = if narrow {
@@ -1110,6 +1135,7 @@ impl App {
         tabs.push(Span::raw(" ? More ").cyan());
         frame.render_widget(Line::from(tabs), nav);
         let pane_hint = match self.active_view {
+            ActiveView::Fleet => "↑↓ Select   m Message   C Conversations",
             ActiveView::Dashboard => "↑↓ Select   m Message   S Sessions   w Workers",
             ActiveView::Dag => "↑↓ Select   Enter Details   m Contact   s Sort   f Focus",
             ActiveView::Tasks => "↑↓ Select   Enter Details   m Contact   e Rename   r Run",
@@ -1135,6 +1161,7 @@ impl App {
             );
         }
         match self.active_view {
+            ActiveView::Fleet => self.fleet.render(frame, body),
             ActiveView::Dashboard => self.dashboard.render(frame, body),
             ActiveView::Dag => self.dag.render(frame, body),
             ActiveView::Tasks => self.tasks.render(frame, body),
@@ -1143,7 +1170,15 @@ impl App {
             ActiveView::Runs => self.runs.render(frame, body),
             ActiveView::RunGrid => self.run_grid.render(frame, body),
             ActiveView::Nerdy => self.nerdy.render(frame, body),
-            ActiveView::Chat => self.chat.render(frame, body, footer, &self.agent_name),
+            ActiveView::Chat => {
+                let [summary, mail] = Layout::vertical([
+                    Constraint::Length(u16::from(body.height >= 16)),
+                    Constraint::Min(0),
+                ])
+                .areas(body);
+                frame.render_widget(self.fleet.summary(), summary);
+                self.chat.render(frame, mail, footer, &self.agent_name);
+            }
             ActiveView::Knowledge => self.knowledge.render(frame, body),
         }
 
@@ -1173,6 +1208,7 @@ impl App {
     /// help overlay to look up pane-specific keybindings.
     fn active_view_label(&self) -> &'static str {
         match self.active_view {
+            ActiveView::Fleet => "Fleet",
             ActiveView::Dashboard => "Dashboard",
             ActiveView::Dag => "Dag",
             ActiveView::Tasks => "Tasks",
@@ -1366,21 +1402,17 @@ fn database_label(options: &sqlx::postgres::PgConnectOptions) -> String {
         .get_host()
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    let kind = if options.get_socket().is_some()
-        || host.starts_with('/')
-        || host == "localhost"
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
+    if options.get_socket().is_some() || host.starts_with('/') {
+        return "localhost".into();
+    }
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_[]:".contains(&b))
     {
-        "Local"
-    } else if host.ends_with(".neon.tech") {
-        "Neon"
-    } else {
-        "Remote"
-    };
-    kind.to_owned()
+        return "Remote".into();
+    }
+    host
 }
 
 /// Run the TUI event loop.
@@ -1485,7 +1517,11 @@ pub async fn run(pool: &PgPool, config: &AppConfig) -> Result<(), anyhow::Error>
                             app.nerdy.update_ops(&app.ops_stats);
                             app.nerdy.refresh(pool).await?;
                         }
-                        ActiveView::Chat => {}
+                        ActiveView::Chat | ActiveView::Fleet => {
+                            app.fleet
+                                .refresh(pool, view_changed && app.active_view == ActiveView::Fleet)
+                                .await?;
+                        }
                         ActiveView::Knowledge => {
                             // File-backed, no pool. Walks the corpus off-thread on
                             // its own slower cadence; a view switch forces one.
@@ -1563,10 +1599,12 @@ mod database_label_tests {
     #[test]
     fn renders_database_without_credentials_on_narrow_and_wide_screens() {
         for (host, kind) in [
-            ("127.0.0.1", "Local"),
-            ("::1", "Local"),
-            ("ep-test.neon.tech", "Neon"),
-            ("example.net", "Remote"),
+            ("127.0.0.1", "127.0.0.1"),
+            ("::1", "::1"),
+            ("ep-test.neon.tech", "ep-test.neon.tech"),
+            ("localhost", "localhost"),
+            ("example.net", "example.net"),
+            ("bad@host", "Remote"),
         ] {
             let options = PgConnectOptions::new()
                 .host(host)

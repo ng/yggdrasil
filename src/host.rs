@@ -20,7 +20,7 @@ pub fn initialize() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn owner(name: &str) -> Option<&str> {
+pub(crate) fn owner(name: &str) -> Option<&str> {
     if let Some(rest) = name.strip_prefix("host+") {
         return rest.split_once('+').map(|(id, _)| id);
     }

@@ -32,7 +32,7 @@ fn global_keymap_lists_quit_and_navigation() {
     assert!(keys.iter().any(|k| k.contains("Tab")), "missing nav");
     assert!(keys.iter().any(|k| k.contains("?")), "missing self-toggle");
     assert!(
-        keys.contains(&"C  1  2  3  9") && keys.contains(&"5  0  G  N  K"),
+        keys.contains(&"C  1  3  9") && keys.contains(&"5  0  G  N  K"),
         "missing exact switch-view key legend"
     );
 }

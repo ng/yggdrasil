@@ -333,11 +333,18 @@ impl ChatView {
         let items = visible
             .iter()
             .map(|m| {
-                let name = if m.sender == me {
-                    format!("To {}", m.recipient.as_deref().unwrap_or("everyone"))
-                } else {
-                    m.sender.clone()
-                };
+                let recipient = m.recipient.as_deref().unwrap_or("Everyone");
+                let from = if m.sender == me { "You" } else { &m.sender };
+                let to = if recipient == me { "You" } else { recipient };
+                let budget = (list_width as usize).saturating_sub(23);
+                let left = (budget / 2)
+                    .max(budget.saturating_sub(to.chars().count()))
+                    .min(from.chars().count());
+                let name = format!(
+                    "{} → {}",
+                    compact_name(from, left),
+                    compact_name(to, budget - left)
+                );
                 let mark = if m.pending {
                     "● "
                 } else if m.recipient.is_none() {
@@ -491,6 +498,21 @@ impl ChatView {
         frame.render_widget(Line::from(message).gray(), status);
         frame.render_widget(Line::from(hint).cyan(), keys);
     }
+}
+// Keep the session suffix visible when several agents share a repo.
+fn compact_name(name: &str, width: usize) -> String {
+    let len = name.chars().count();
+    if len <= width {
+        return name.to_owned();
+    }
+    if width < 7 {
+        return name.chars().take(width).collect();
+    }
+    format!(
+        "{}…{}",
+        name.chars().take(width - 5).collect::<String>(),
+        name.chars().skip(len - 4).collect::<String>()
+    )
 }
 fn move_by(state: &mut ListState, key: KeyCode, len: usize) {
     let old = state.selected().unwrap_or(0);

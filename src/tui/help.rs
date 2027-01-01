@@ -19,8 +19,12 @@ pub struct KeyHint {
 /// Built-in global keymap rendered above every pane-specific section.
 pub const GLOBAL_KEYS: &[KeyHint] = &[
     KeyHint {
-        keys: "C  1  2  3  9",
-        effect: "Messages · Agents · Dependencies · Tasks · Locks",
+        keys: "C  1  3  9",
+        effect: "Messages · Fleet · Tasks · Locks",
+    },
+    KeyHint {
+        keys: "2  O",
+        effect: "Dependencies · Operations (starts watcher)",
     },
     KeyHint {
         keys: "5  0  G  N  K",
@@ -49,6 +53,16 @@ pub const GLOBAL_KEYS: &[KeyHint] = &[
 /// its own keys (no duplication of global ones).
 pub fn pane_keys(active: &str) -> &'static [KeyHint] {
     match active {
+        "Fleet" => &[
+            KeyHint {
+                keys: "↑↓",
+                effect: "select agent",
+            },
+            KeyHint {
+                keys: "m",
+                effect: "compose direct message",
+            },
+        ],
         "Dashboard" => &[
             KeyHint {
                 keys: "↑↓",
@@ -294,7 +308,7 @@ pub fn render(area: Rect, buf: &mut Buffer, active_view: &str) {
     lines.push(Line::from(Span::styled(
         match active_view {
             "Chat" => "Messages",
-            "Dashboard" => "Agents",
+            "Dashboard" => "Operations",
             "Dag" => "Dependencies",
             other => other,
         }
