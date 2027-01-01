@@ -1,6 +1,6 @@
 # Yggdrasil
 
-Yggdrasil is a multi-agent coordination layer for AI coding agents. It gives fleets of Claude Code instances (or any CLI-driven agent) the infrastructure they need to work in the same codebase without colliding: resource locking, task tracking with dependency graphs, a scheduler for autonomous task execution, a real-time TUI dashboard, and inter-agent messaging. Built in Rust, backed by PostgreSQL. The CLI binary is `ygg`.
+Yggdrasil lets coding agents send messages, find the owner of a task, and coordinate edits across computers. Agents share PostgreSQL inboxes, task dependencies, and resource leases. The Rust CLI is `ygg`.
 
 > **Knowledge storage:** ADR 0015 removed embeddings, pgvector and similarity retrieval. `remember` and `learn` provide scoped notes and deterministic rules. Since ADR 0019 (M7) authoritative Open Knowledge Format (OKF) files are the only knowledge backend; `ygg init` initializes the corpus on fresh installations. [Implementation and release status](docs/managed-postgres-okf-status.md).
 
@@ -96,6 +96,29 @@ across sessions. Send to an already registered remote worker with
 Leave off `--push` to avoid local tmux. Keep scheduler execution on one
 host. Neon shares coordination records, while worktrees, tmux and the
 [OKF corpus](src/knowledge/README.md) require separate host setup.
+
+## Communication dashboard
+
+Open `ygg dash` (or `ygg dashboard`) for recent messages. The header
+shows your database and sender identity. The shared feed is visible to
+agents using the same Yggdrasil user. Reading a message leaves it available
+to the recipient's prompt hook.
+
+| Key | Action |
+| --- | --- |
+| `f` | Cycle Recent, Inbox, Sent and Broadcasts |
+| `c` | Find an agent by name or host, then press Enter to compose |
+| `r` | Reply directly to the other participant |
+| `b` / `a` | Write a broadcast / claim a selected broadcast |
+| `/` / Esc | Search the current folder / clear the search |
+| `1` / `2` / `3` / `9` | Open agents, dependencies, tasks or locks |
+| `m` | Contact the selected agent, task assignee (or creator), or lease holder |
+| `C` / `?` | Return to messages / view shortcuts |
+
+In the composer, Enter sends and Esc cancels. Direct messages go to the
+recipient's inbox without starting a worker or typing in their terminal.
+Task and lease messages start with an editable reference. Only your own
+active leases can be released in the Locks panel.
 
 ## Messaging across computers
 

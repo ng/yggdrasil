@@ -47,6 +47,7 @@ pub struct App {
     pub chat: ChatView,
     pub knowledge: super::knowledge_view::KnowledgeView,
     pub agent_name: String,
+    database_label: String,
     /// Recent events shown in the global bottom status bar across all panes.
     pub status_tail: Vec<(String, String, String)>, // (hh:mm:ss, kind, one-line detail)
     /// Right-hand-side orchestration stats (filled each refresh tick).
@@ -399,6 +400,7 @@ impl App {
             chat: ChatView::new(),
             knowledge: super::knowledge_view::KnowledgeView::new(),
             agent_name,
+            database_label: String::new(),
             status_tail: Vec::new(),
             ops_stats: OpsStats::default(),
             flash: FlashState::default(),
@@ -630,76 +632,14 @@ impl App {
             return;
         }
 
-        // Dashboard message-input overlay captures keys while active.
-        if self.active_view == ActiveView::Dashboard && self.dashboard.msg_mode() {
-            match code {
-                KeyCode::Esc => self.dashboard.msg_cancel(),
-                KeyCode::Backspace => self.dashboard.msg_pop(),
-                KeyCode::Enter => {
-                    let from = self.agent_name.clone();
-                    self.dashboard.msg_commit(pool, &from).await;
-                }
-                KeyCode::Char(c) => {
-                    if modifiers.contains(KeyModifiers::CONTROL) && c == 'c' {
-                        self.should_quit = true;
-                    } else {
-                        self.dashboard.msg_push(c);
-                    }
-                }
-                _ => {}
+        if self.active_view == ActiveView::Chat && !self.help.open {
+            if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
+                self.should_quit = true;
+                return;
             }
-            return;
-        }
-
-        // Chat compose overlay captures keys while active.
-        if self.active_view == ActiveView::Chat && self.chat.composing() {
-            match code {
-                KeyCode::Esc => self.chat.compose_cancel(),
-                KeyCode::Backspace => self.chat.compose_pop(),
-                KeyCode::Enter => {
-                    let from = self.agent_name.clone();
-                    self.chat.compose_commit(pool, &from).await;
-                }
-                KeyCode::Char(c) => {
-                    if modifiers.contains(KeyModifiers::CONTROL) && c == 'c' {
-                        self.should_quit = true;
-                    } else {
-                        self.chat.compose_push(c);
-                    }
-                }
-                _ => {}
+            if self.chat.key(code, pool, &self.agent_name).await {
+                return;
             }
-            return;
-        }
-
-        // Chat detail overlay — Esc closes.
-        if self.active_view == ActiveView::Chat && self.chat.detail_open() {
-            match code {
-                KeyCode::Esc => self.chat.detail_close(),
-                KeyCode::Char(c) if modifiers.contains(KeyModifiers::CONTROL) && c == 'c' => {
-                    self.should_quit = true;
-                }
-                _ => {}
-            }
-            return;
-        }
-
-        // Chat filter-editing mode captures keys while typing.
-        if self.active_view == ActiveView::Chat && self.chat.filter_editing() {
-            match code {
-                KeyCode::Esc => self.chat.filter_clear(),
-                KeyCode::Enter => self.chat.filter_accept(),
-                KeyCode::Backspace => self.chat.filter_pop(),
-                KeyCode::Char(c) => {
-                    if modifiers.contains(KeyModifiers::CONTROL) && c == 'c' {
-                        self.should_quit = true;
-                    } else {
-                        self.chat.filter_push(c);
-                    }
-                }
-                _ => {}
-            }
-            return;
         }
 
         // Pending delete-confirm takes precedence — whatever the next key is,
@@ -854,27 +794,56 @@ impl App {
                 self.dag.clear_filters();
                 let _ = self.dag.refresh(pool).await;
             }
-            KeyCode::Char('c') if self.active_view == ActiveView::Chat => {
-                self.chat.compose_begin();
-            }
-            KeyCode::Enter if self.active_view == ActiveView::Chat => {
-                // Enter on a broadcast = claim; on a directed msg = detail overlay.
-                self.chat.detail_selected();
-                if !self.chat.detail_open() {
-                    // Was not a directed msg, so try claiming as broadcast.
-                    let agent = self.agent_name.clone();
-                    self.chat.claim_selected(pool, &agent).await;
-                }
-            }
-            KeyCode::Char('/') if self.active_view == ActiveView::Chat => {
-                self.chat.filter_begin();
-            }
-            KeyCode::Esc if self.active_view == ActiveView::Chat => {
-                // Esc clears active filter when not in a sub-mode.
-                if self.chat.filter_editing() {
-                    self.chat.filter_clear();
+            KeyCode::Char('m')
+                if matches!(
+                    self.active_view,
+                    ActiveView::Dag | ActiveView::Tasks | ActiveView::Locks | ActiveView::Dashboard
+                ) =>
+            {
+                let context = match self.active_view {
+                    ActiveView::Dashboard => self
+                        .dashboard
+                        .selected_agent()
+                        .map(|name| (name, String::new())),
+                    ActiveView::Locks => self.locks.locks.get(self.locks.selected).and_then(|l| {
+                        self.locks
+                            .agent_name_by_id
+                            .get(&l.agent_id)
+                            .map(|name| (name.clone(), format!("About {} — ", l.resource_key)))
+                    }),
+                    _ => {
+                        let task = if self.active_view == ActiveView::Dag {
+                            self.dag.selected_task()
+                        } else {
+                            self.tasks.selected_task()
+                        };
+                        if let Some((task, prefix)) = task
+                            && let Some(id) = task.assignee.or(task.created_by)
+                        {
+                            sqlx::query_scalar::<_, String>(
+                                "SELECT agent_name FROM agents WHERE agent_id=$1 AND user_id=$2",
+                            )
+                            .bind(id)
+                            .bind(crate::db::user_id())
+                            .fetch_optional(pool)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|name| (name, format!("[{prefix}-{}] ", task.seq)))
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some((name, prefix)) = context {
+                    self.chat.write(Some(name), prefix);
+                    self.set_view(ActiveView::Chat);
                 } else {
-                    self.chat.filter_clear();
+                    self.push_toast(
+                        "No contact for this row",
+                        ToastSeverity::Info,
+                        Duration::from_secs(3),
+                    );
                 }
             }
             // yggdrasil-155: lazygit-style inline rename of the selected
@@ -957,12 +926,6 @@ impl App {
             {
                 self.dashboard.archive_selected(pool).await;
             }
-            KeyCode::Char('m')
-                if self.active_view == ActiveView::Dashboard
-                    && self.dashboard.focus == super::dashboard::DashboardFocus::Agents =>
-            {
-                self.dashboard.msg_begin();
-            }
             KeyCode::Char('w') if self.active_view == ActiveView::Dashboard => {
                 // Toggle focus between agents + workers panel. Whatever's
                 // focused gets arrow-key + Enter attention.
@@ -974,7 +937,9 @@ impl App {
             KeyCode::Char('r') if self.active_view == ActiveView::Locks => {
                 let cfg = AppConfig::from_env().ok();
                 let ttl = cfg.as_ref().map(|c| c.lock_ttl_secs).unwrap_or(300);
-                self.locks.release_selected(pool, ttl).await;
+                self.locks
+                    .release_selected(pool, ttl, &self.agent_name)
+                    .await;
             }
             KeyCode::Up => match self.active_view {
                 ActiveView::Dag => self.dag.scroll_up(),
@@ -987,7 +952,7 @@ impl App {
                 ActiveView::Locks => self.locks.select_prev(),
                 ActiveView::Runs => self.runs.select_prev(),
                 ActiveView::RunGrid => self.run_grid.select_prev(),
-                ActiveView::Chat => self.chat.select_prev(),
+                ActiveView::Chat => {}
                 ActiveView::Knowledge => self.knowledge.select_prev(),
                 _ => {}
             },
@@ -1002,7 +967,7 @@ impl App {
                 ActiveView::Locks => self.locks.select_next(),
                 ActiveView::Runs => self.runs.select_next(),
                 ActiveView::RunGrid => self.run_grid.select_next(),
-                ActiveView::Chat => self.chat.select_next(),
+                ActiveView::Chat => {}
                 ActiveView::Knowledge => self.knowledge.select_next(),
                 _ => {}
             },
@@ -1051,9 +1016,6 @@ impl App {
 
     fn set_view(&mut self, v: ActiveView) {
         self.active_view = v;
-        if v == ActiveView::Chat {
-            self.chat.mark_seen();
-        }
     }
     fn cycle_view_forward(&mut self) {
         let next = match self.active_view {
@@ -1064,16 +1026,16 @@ impl App {
             ActiveView::Locks => ActiveView::Runs,
             ActiveView::Runs => ActiveView::RunGrid,
             ActiveView::RunGrid => ActiveView::Nerdy,
-            ActiveView::Nerdy => ActiveView::Chat,
-            ActiveView::Chat => ActiveView::Knowledge,
-            ActiveView::Knowledge => ActiveView::Dashboard,
+            ActiveView::Nerdy => ActiveView::Knowledge,
+            ActiveView::Chat => ActiveView::Dashboard,
+            ActiveView::Knowledge => ActiveView::Chat,
         };
         self.set_view(next);
     }
     fn cycle_view_backward(&mut self) {
         let prev = match self.active_view {
-            ActiveView::Dashboard => ActiveView::Knowledge,
-            ActiveView::Knowledge => ActiveView::Chat,
+            ActiveView::Dashboard => ActiveView::Chat,
+            ActiveView::Knowledge => ActiveView::Nerdy,
             ActiveView::Dag => ActiveView::Dashboard,
             ActiveView::Tasks => ActiveView::Dag,
             ActiveView::Logs => ActiveView::Tasks,
@@ -1081,7 +1043,7 @@ impl App {
             ActiveView::Runs => ActiveView::Locks,
             ActiveView::RunGrid => ActiveView::Runs,
             ActiveView::Nerdy => ActiveView::RunGrid,
-            ActiveView::Chat => ActiveView::Nerdy,
+            ActiveView::Chat => ActiveView::Knowledge,
         };
         self.set_view(prev);
     }
@@ -1104,6 +1066,14 @@ impl App {
         let toast_rows = self.visible_toast_rows();
 
         let area = frame.area();
+        if self.active_view == ActiveView::Chat {
+            self.chat
+                .render(frame, area, &self.agent_name, &self.database_label);
+            if self.help.open {
+                super::help::render(area, frame.buffer_mut(), "Chat");
+            }
+            return;
+        }
         // yggdrasil-156: narrow-terminal collapse. Below 100 cols the wide
         // `[1] Dashboard [2] DAG …` row wraps and the right-hand ops-stats
         // panel crowds out the event tail. Drop both to compact equivalents.
@@ -1154,9 +1124,9 @@ impl App {
             {
                 let unread = self.chat.unread_count();
                 let label = if unread > 0 && self.active_view != ActiveView::Chat {
-                    format!("[C] Chat ({unread})")
+                    format!("[C] Messages ({unread})")
                 } else {
-                    "[C] Chat".into()
+                    "[C] Messages".into()
                 };
                 tab(&label, self.active_view == ActiveView::Chat)
             },
@@ -1164,7 +1134,14 @@ impl App {
         ];
         // The full row outgrew the 100-column threshold (and grows with the
         // unread count), so fall back to compact tabs whenever it would clip.
-        let wide_width: usize = wide.iter().map(Span::width).sum();
+        let badge = Span::styled(
+            self.database_label.as_str(),
+            Style::default().fg(Color::Cyan).bold(),
+        );
+        let badge_width = badge.width();
+        let show_badge = badge_width > 0 && badge_width + 31 <= chunks[0].width as usize;
+        let wide_width = wide.iter().map(Span::width).sum::<usize>()
+            + if show_badge { badge_width + 1 } else { 0 };
         let tabs: Vec<Span<'static>> = if narrow || wide_width > chunks[0].width as usize {
             // Compact tabs: just the activator digit/letter. The full label
             // moves to the help row's pane_hint, which already shows the
@@ -1188,27 +1165,28 @@ impl App {
             wide
         };
         frame.render_widget(Line::from(tabs), chunks[0]);
+        if show_badge {
+            frame.render_widget(Line::from(badge).right_aligned(), chunks[0]);
+        }
 
         let nav_span = Span::styled(
             "  q=quit  ←→/tab=nav  Enter=detail  ",
             Style::default().fg(Color::DarkGray),
         );
         let pane_hint = match self.active_view {
-            ActiveView::Dashboard => "S=session-scope  t=window  u=mine/all",
+            ActiveView::Dashboard => "m=message  S=sessions  w=workers",
             ActiveView::Dag => {
-                "Enter=detail  r=run  n=add  ⌫=delete  s=sort  a=agent  f=focus  c=clear"
+                "m=contact  Enter=detail  n=add  ⌫=delete  s=sort  a=agent  f=focus  c=clear"
             }
-            ActiveView::Tasks => {
-                "↑↓ select  ·  Enter=detail  ·  d=overlay  ·  e=rename  ·  r=run  ·  ⌫=delete"
-            }
+            ActiveView::Tasks => "m=contact  Enter=detail  e=rename  r=run",
             ActiveView::Logs => "f=filter  Enter=detail",
-            ActiveView::Locks => "↑↓ select  ·  r=release",
+            ActiveView::Locks => "m=contact holder  r=release mine",
             ActiveView::Runs => "↑↓ select  ·  f=cycle filter (all/live/terminal)",
             ActiveView::RunGrid => {
                 "↑↓ select  ·  rows=tasks  ·  cols=recent attempts (newest left)"
             }
             ActiveView::Nerdy => "pool / tables / hooks (read-only deep-dive)",
-            ActiveView::Chat => "c=compose  ↑↓=scroll  Enter=detail/claim  /=filter",
+            ActiveView::Chat => unreachable!(),
             ActiveView::Knowledge => {
                 "↑↓ select  ·  Enter=open/close  ·  PgUp/PgDn=scroll  ·  S=scope"
             }
@@ -1242,7 +1220,7 @@ impl App {
             ActiveView::Runs => self.runs.render(frame, chunks[2]),
             ActiveView::RunGrid => self.run_grid.render(frame, chunks[2]),
             ActiveView::Nerdy => self.nerdy.render(frame, chunks[2]),
-            ActiveView::Chat => self.chat.render(frame, chunks[2]),
+            ActiveView::Chat => unreachable!(),
             ActiveView::Knowledge => self.knowledge.render(frame, chunks[2]),
         }
 
@@ -1637,8 +1615,44 @@ fn short_status_detail(p: &serde_json::Value) -> String {
     String::new()
 }
 
+/// Use only the endpoint class and the database reported by PostgreSQL.
+/// Never format the connection string or its credentials for display.
+fn database_label(options: &sqlx::postgres::PgConnectOptions, database: &str) -> String {
+    let host = options
+        .get_host()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let kind = if options.get_socket().is_some()
+        || host.starts_with('/')
+        || host == "localhost"
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    {
+        "Local"
+    } else if host.ends_with(".neon.tech") {
+        "Neon"
+    } else {
+        "Remote"
+    };
+    let mut name: String = database
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(20)
+        .collect();
+    if name.len() < database.len() {
+        name.push('…');
+    }
+    format!("{kind} · {name} ")
+}
+
 /// Run the TUI event loop.
 pub async fn run(pool: &PgPool, config: &AppConfig) -> Result<(), anyhow::Error> {
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(pool)
+        .await?;
+    let label = database_label(&pool.connect_options(), &database);
     terminal::enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
@@ -1652,49 +1666,33 @@ pub async fn run(pool: &PgPool, config: &AppConfig) -> Result<(), anyhow::Error>
             .unwrap_or_else(|| "ygg".to_string())
     });
 
-    // Boot reconciliation (yggdrasil-53). Any worker row marked live
-    // whose tmux window is absent gets flipped to abandoned so the
-    // dashboard reflects reality after a machine restart.
-    if let Err(e) = reconcile_workers(pool).await {
-        tracing::warn!(error = %e, "worker reconciliation on TUI start failed");
-    }
-
-    // Keep maintenance running while the dashboard is open. The watcher
-    // self-guards on the singleton advisory lock, so if a persistent
-    // `ygg watcher` daemon is already running this spawned copy grabs
-    // nothing and exits immediately. On dashboard exit the task is dropped
-    // and its lock-holding connection closes. This makes "dashboard open"
-    // imply "workers get observed and reaped" without a separate daemon.
-    {
-        let watcher = crate::watcher::Watcher::new(pool.clone(), config.clone()).quiet();
-        tokio::spawn(async move {
-            if let Err(e) = watcher.run().await {
-                tracing::warn!(error = %e, "dashboard-spawned watcher exited with error");
-            }
-        });
-    }
-
+    // Reading mail must not reconcile workers or launch a watcher.
+    let mut workers_started = false;
     let mut app = App::new(crate::host::local_name(agent_name));
+    app.database_label = label;
+    app.active_view = ActiveView::Chat;
 
     // Decouple refresh from input. Previously every keypress triggered
     // a full DB refresh cascade (~hundreds of ms) before the
     // next draw — arrow keys felt laggy. Now we refresh on a timer
-    // (every 2s) while key polling at a short interval stays snappy.
+    // (every 6s) while key polling at a short interval stays snappy.
     // Targeted per-action refreshes (e.g. after 'r' runs) still fire
     // from handle_key directly.
     use std::time::Instant;
-    let refresh_interval = std::time::Duration::from_secs(2);
+    let refresh_interval = std::time::Duration::from_secs(6);
     let poll_interval = std::time::Duration::from_millis(50);
     let mut last_refresh: Option<Instant> = None;
     // Only the active view refreshes each tick, so switching panes must
     // trigger an immediate refresh — otherwise the newly-shown pane sits on
     // stale/empty data for up to `refresh_interval` after a switch.
     let mut last_view = app.active_view;
-
+    let mut redraw = true;
     loop {
-        // Draw every tick so input stays snappy and each view's own
-        // "loading" state is visible until its first refresh lands.
-        terminal.draw(|frame| app.draw(frame))?;
+        // Messages have no animations. Avoid repainting an idle inbox at 20 FPS.
+        if redraw || app.active_view != ActiveView::Chat {
+            terminal.draw(|frame| app.draw(frame))?;
+            redraw = false;
+        }
 
         // Refresh on a coarser timer — every keypress refreshing the DB
         // made arrow keys laggy. Targeted per-action refreshes still fire
@@ -1702,20 +1700,33 @@ pub async fn run(pool: &PgPool, config: &AppConfig) -> Result<(), anyhow::Error>
         let view_changed = app.active_view != last_view;
         last_view = app.active_view;
         let need_refresh = view_changed
+            || (app.active_view == ActiveView::Chat && app.chat.needs_refresh())
             || last_refresh
                 .map(|t| t.elapsed() >= refresh_interval)
                 .unwrap_or(true);
 
         if need_refresh {
-            // The always-visible orchestration strip is fed by the cheap
-            // status-tail query (2 roundtrips, no subprocess), so it stays
-            // live on every view. The heavy dashboard refresh (~15 queries +
-            // a per-session tmux probe) only runs when its panel is on
-            // screen — off-dashboard views were paying that whole cascade,
-            // on the input thread, every tick.
-            app.refresh_status_tail(pool).await;
+            // Keep the inbox badge current without loading operations data in Messages.
+            if app.active_view != ActiveView::Chat {
+                app.refresh_status_tail(pool).await;
+                app.chat.refresh(pool, &app.agent_name).await;
+            }
             match app.active_view {
                 ActiveView::Dashboard => {
+                    if !workers_started {
+                        workers_started = true;
+                        let watcher =
+                            crate::watcher::Watcher::new(pool.clone(), config.clone()).quiet();
+                        let workers = pool.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = reconcile_workers(&workers).await {
+                                tracing::warn!(error=%e,"worker reconciliation failed");
+                            }
+                            if let Err(e) = watcher.run().await {
+                                tracing::warn!(error=%e,"dashboard watcher exited");
+                            }
+                        });
+                    }
                     app.dashboard.refresh(pool).await?;
                 }
                 ActiveView::Dag => {
@@ -1741,8 +1752,7 @@ pub async fn run(pool: &PgPool, config: &AppConfig) -> Result<(), anyhow::Error>
                     app.nerdy.refresh(pool).await?;
                 }
                 ActiveView::Chat => {
-                    app.chat.refresh(pool).await?;
-                    app.chat.mark_seen();
+                    app.chat.refresh(pool, &app.agent_name).await;
                 }
                 ActiveView::Knowledge => {
                     // File-backed, no pool. Walks the corpus off-thread on
@@ -1750,6 +1760,7 @@ pub async fn run(pool: &PgPool, config: &AppConfig) -> Result<(), anyhow::Error>
                     app.knowledge.refresh(app.scope, view_changed);
                 }
             }
+            redraw = true;
             last_refresh = Some(Instant::now());
         }
         if app.active_view == ActiveView::Knowledge {
@@ -1759,6 +1770,7 @@ pub async fn run(pool: &PgPool, config: &AppConfig) -> Result<(), anyhow::Error>
         }
 
         if event::poll(poll_interval)? {
+            redraw = true;
             if let Event::Key(key) = event::read()? {
                 app.handle_key(pool, key.code, key.modifiers).await;
             }
@@ -1802,4 +1814,40 @@ pub async fn run(pool: &PgPool, config: &AppConfig) -> Result<(), anyhow::Error>
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod database_label_tests {
+    use super::*;
+    use sqlx::postgres::PgConnectOptions;
+
+    #[test]
+    fn renders_database_without_credentials_on_narrow_and_wide_screens() {
+        for (host, kind) in [
+            ("127.0.0.1", "Local"),
+            ("::1", "Local"),
+            ("ep-test.neon.tech", "Neon"),
+            ("example.net", "Remote"),
+        ] {
+            let options = PgConnectOptions::new()
+                .host(host)
+                .username("private")
+                .password("secret");
+            let mut app = App::new("test".into());
+            app.database_label = database_label(&options, "ygg");
+            assert_eq!(app.database_label, format!("{kind} · ygg "));
+            for width in [80, 160] {
+                let mut term =
+                    Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
+                term.draw(|frame| app.draw_for_test(frame)).unwrap();
+                let row: String = (0..width)
+                    .map(|x| term.backend().buffer()[(x, 0)].symbol())
+                    .collect();
+                assert!(
+                    row.contains(app.database_label.trim()) && row.contains('K'),
+                    "{row}"
+                );
+            }
+        }
+    }
 }

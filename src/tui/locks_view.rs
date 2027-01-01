@@ -1,6 +1,6 @@
 //! Locks tab — full table of outstanding resource leases. The dashboard
 //! only shows a summary count; this view shows holder, age, TTL, and
-//! whether the holder is still alive. Enter releases the selected lock.
+//! whether the holder is still active. Only the holder can release a lease here.
 
 use chrono::Utc;
 use ratatui::prelude::*;
@@ -73,13 +73,29 @@ impl LocksView {
 
     /// Release the selected lock. Returns the flash message the caller
     /// should display. Also triggers a refresh so the row disappears.
-    pub async fn release_selected(&mut self, pool: &PgPool, ttl_secs: u64) {
+    pub async fn release_selected(&mut self, pool: &PgPool, ttl_secs: u64, me: &str) {
         let Some(lock) = self.locks.get(self.selected).cloned() else {
             return;
         };
-        let lock_mgr = LockManager::new(pool, ttl_secs, crate::db::user_id());
-        match lock_mgr.release(&lock.resource_key, lock.agent_id).await {
-            Ok(()) => self.flash = Some(format!("released {}", short_resource(&lock.resource_key))),
+        let owner = AgentRepo::new(pool, crate::db::user_id())
+            .get_by_name(me)
+            .await
+            .ok()
+            .flatten();
+        if owner.map(|a| a.agent_id) != Some(lock.agent_id) {
+            self.flash = Some("Held by another agent. Press m to contact them.".into());
+            return;
+        }
+        match sqlx::query("DELETE FROM locks WHERE id=$1 AND agent_id=$2 AND expires_at>now()")
+            .bind(lock.id)
+            .bind(lock.agent_id)
+            .execute(pool)
+            .await
+        {
+            Ok(done) if done.rows_affected() == 0 => {
+                self.flash = Some("Lease already expired or changed".into())
+            }
+            Ok(_) => self.flash = Some(format!("released {}", short_resource(&lock.resource_key))),
             Err(e) => self.flash = Some(format!("release failed: {e}")),
         }
         let _ = self.refresh(pool, ttl_secs).await;
@@ -98,7 +114,7 @@ impl LocksView {
             .block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .title(" Locks  ·  r=release  ·  ↑↓ "),
+                    .title(" Locks  ·  m=contact  r=release mine  ·  ↑↓ "),
             );
             frame.render_widget(para, area);
             return;
@@ -156,8 +172,15 @@ impl LocksView {
             .collect();
 
         let title = match self.flash.as_deref() {
-            Some(f) => format!(" Locks ({}) · {} · r=release ", self.locks.len(), f),
-            None => format!(" Locks ({}) · r=release · ↑↓ ", self.locks.len()),
+            Some(f) => format!(
+                " Locks ({}) · {} · m=contact  r=release mine ",
+                self.locks.len(),
+                f
+            ),
+            None => format!(
+                " Locks ({}) · m=contact  r=release mine · ↑↓ ",
+                self.locks.len()
+            ),
         };
         let table = Table::new(
             rows,

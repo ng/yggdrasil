@@ -39,7 +39,7 @@ fn parse_priority(s: &str) -> Result<i16, String> {
 #[command(
     name = "ygg",
     version,
-    about = "Yggdrasil — High-density agent orchestrator"
+    about = "Yggdrasil — agent messaging and shared work"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -266,7 +266,8 @@ enum Commands {
         name: Option<String>,
     },
 
-    /// Launch the TUI dashboard
+    /// Open messages, agent contacts, tasks and locks
+    #[command(visible_alias = "dash")]
     Dashboard,
 
     /// Recover orphaned agents stuck in active states
