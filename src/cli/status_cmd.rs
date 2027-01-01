@@ -53,6 +53,8 @@ pub async fn execute(
         println!("  State:    {}", agent.current_state);
         println!("  Pressure: {} tokens", agent.context_tokens);
         println!("  Updated:  {}", agent.updated_at);
+        let unread = crate::cli::msg_cmd::unread_count(pool, agent.agent_id).await?;
+        println!("  Unread:   {unread}");
 
         let locks = status.lock_mgr.list_agent_locks(agent.agent_id).await?;
         if locks.is_empty() {

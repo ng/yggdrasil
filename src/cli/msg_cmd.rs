@@ -7,8 +7,8 @@
 //!         Default output is human-readable; the `prompt-submit` hook
 //!         calls this and pipes the block directly into the worker's
 //!         next user turn.
-//! mark-read : bump the cursor to the latest message's timestamp. The
-//!         hook calls this after injecting.
+//! mark-read : acknowledge message IDs. Older installations' timestamps
+//!         remain a lower bound, never advanced by this client.
 
 use crate::config::AppConfig;
 use crate::models::agent::AgentRepo;
@@ -18,7 +18,7 @@ use sqlx::PgPool;
 use std::process::Command;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, Clone, sqlx::FromRow, serde::Serialize)]
 pub struct Message {
     pub id: Uuid,
     pub from_agent_id: Option<Uuid>,
@@ -125,10 +125,7 @@ pub async fn send_inner(
     Ok(())
 }
 
-/// List messages that arrived after the agent's message_cursor. Does NOT
-/// advance the cursor — callers (the hook) invoke `mark_read` after
-/// successful injection. Pass `all=true` to see every message regardless
-/// of cursor position.
+/// Read a page without changing delivery state. The legacy cursor may be null.
 pub async fn inbox(
     pool: &PgPool,
     agent_name: &str,
@@ -158,12 +155,14 @@ pub async fn inbox(
              FROM events
             WHERE event_kind = 'message'
               AND recipient_agent_id = $1
-              AND ($2::timestamptz IS NULL OR created_at > $2)
-            ORDER BY created_at ASC
+              AND ($3 OR (NOT (payload ? 'ygg_read_at')
+                   AND ($2::timestamptz IS NULL OR created_at > $2)))
+            ORDER BY created_at ASC, id ASC
             LIMIT 200"#,
         )
         .bind(agent.agent_id)
         .bind(cursor)
+        .bind(all)
         .fetch_all(pool)
         .await?
         .into_iter()
@@ -183,19 +182,50 @@ pub async fn inbox(
     Ok(rows)
 }
 
-/// Advance the cursor to `now`. Called by the hook after the block has
-/// been injected so the same messages don't resurface next turn.
-pub async fn mark_read(pool: &PgPool, agent_name: &str) -> Result<(), anyhow::Error> {
-    let repo = AgentRepo::new(pool, crate::db::user_id());
-    let agent = repo
+pub async fn unread_count(pool: &PgPool, agent_id: Uuid) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM events e JOIN agents a ON a.agent_id = e.recipient_agent_id
+         WHERE e.event_kind = 'message' AND a.agent_id = $1
+           AND NOT (e.payload ? 'ygg_read_at')
+           AND (a.message_cursor IS NULL OR e.created_at > a.message_cursor)",
+    )
+    .bind(agent_id)
+    .fetch_one(pool)
+    .await
+}
+
+/// Never acknowledge an unseen row, even if it commits late or shares a
+/// timestamp with the last item on a page. The scope check also protects
+/// against an agent name being reassigned during delivery.
+pub async fn acknowledge(pool: &PgPool, agent_name: &str, ids: &[Uuid]) -> anyhow::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let agent = AgentRepo::new(pool, crate::db::user_id())
         .get_by_name(agent_name)
         .await?
         .ok_or_else(|| anyhow::anyhow!("agent '{agent_name}' not found"))?;
-    sqlx::query("UPDATE agents SET message_cursor = now() WHERE agent_id = $1")
-        .bind(agent.agent_id)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "UPDATE events SET payload = payload || jsonb_build_object('ygg_read_at', now())
+         WHERE event_kind = 'message' AND recipient_agent_id = $1
+           AND id = ANY($2) AND NOT (payload ? 'ygg_read_at')",
+    )
+    .bind(agent.agent_id)
+    .bind(ids)
+    .execute(pool)
+    .await?;
     Ok(())
+}
+
+/// Explicit manual command. Hooks acknowledge only the IDs they printed.
+pub async fn mark_read(pool: &PgPool, agent_name: &str) -> Result<(), anyhow::Error> {
+    let page = inbox(pool, agent_name, false).await?;
+    acknowledge(
+        pool,
+        agent_name,
+        &page.iter().map(|m| m.id).collect::<Vec<_>>(),
+    )
+    .await
 }
 
 /// Pretty-print inbox results. The hook consumes stdout directly so the
