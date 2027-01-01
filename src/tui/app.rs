@@ -580,9 +580,7 @@ impl App {
                 KeyCode::Backspace => self.dag.add_pop(),
                 KeyCode::Enter => {
                     if let Some((parent, title)) = self.dag.add_commit() {
-                        let agent = std::env::var("YGG_AGENT_NAME")
-                            .ok()
-                            .unwrap_or_else(|| self.agent_name.clone());
+                        let agent = self.agent_name.clone();
                         let result = match parent {
                             Some(p) => {
                                 crate::cli::plan_cmd::add(pool, &p, &title, None, None, &[], &agent)
@@ -638,9 +636,7 @@ impl App {
                 KeyCode::Esc => self.dashboard.msg_cancel(),
                 KeyCode::Backspace => self.dashboard.msg_pop(),
                 KeyCode::Enter => {
-                    let from = std::env::var("YGG_AGENT_NAME")
-                        .ok()
-                        .unwrap_or_else(|| self.agent_name.clone());
+                    let from = self.agent_name.clone();
                     self.dashboard.msg_commit(pool, &from).await;
                 }
                 KeyCode::Char(c) => {
@@ -661,9 +657,7 @@ impl App {
                 KeyCode::Esc => self.chat.compose_cancel(),
                 KeyCode::Backspace => self.chat.compose_pop(),
                 KeyCode::Enter => {
-                    let from = std::env::var("YGG_AGENT_NAME")
-                        .ok()
-                        .unwrap_or_else(|| self.agent_name.clone());
+                    let from = self.agent_name.clone();
                     self.chat.compose_commit(pool, &from).await;
                 }
                 KeyCode::Char(c) => {
@@ -868,9 +862,7 @@ impl App {
                 self.chat.detail_selected();
                 if !self.chat.detail_open() {
                     // Was not a directed msg, so try claiming as broadcast.
-                    let agent = std::env::var("YGG_AGENT_NAME")
-                        .ok()
-                        .unwrap_or_else(|| self.agent_name.clone());
+                    let agent = self.agent_name.clone();
                     self.chat.claim_selected(pool, &agent).await;
                 }
             }
@@ -894,9 +886,7 @@ impl App {
             KeyCode::Char('r') if self.active_view == ActiveView::Tasks => {
                 // Run the selected task from Tasks pane. Mirrors DAG 'r'.
                 if let Some(task_ref) = self.tasks.selected_task_ref() {
-                    let agent = std::env::var("YGG_AGENT_NAME")
-                        .ok()
-                        .unwrap_or_else(|| self.agent_name.clone());
+                    let agent = self.agent_name.clone();
                     let silent = |_: &str| {};
                     match crate::cli::plan_cmd::run_with_reporter(
                         pool, &task_ref, &agent, false, &silent,
@@ -911,9 +901,7 @@ impl App {
             }
             KeyCode::Char('r') if self.active_view == ActiveView::Dag && !self.dag.add_mode() => {
                 if let Some(task_ref) = self.dag.selected_task_ref() {
-                    let agent = std::env::var("YGG_AGENT_NAME")
-                        .ok()
-                        .unwrap_or_else(|| self.agent_name.clone());
+                    let agent = self.agent_name.clone();
                     let silent = |_: &str| {};
                     match crate::cli::plan_cmd::run_with_reporter(
                         pool, &task_ref, &agent, false, &silent,
@@ -1018,35 +1006,39 @@ impl App {
                 ActiveView::Knowledge => self.knowledge.select_next(),
                 _ => {}
             },
-            KeyCode::Enter => match self.active_view {
-                ActiveView::Dashboard => match self.dashboard.focus {
-                    super::dashboard::DashboardFocus::Workers => {
-                        // Attach to the selected worker's tmux window.
-                        // Actual tmux exec runs after we tear down ratatui
-                        // in the outer `run` loop — writing to a pending
-                        // slot avoids half-mode-switched terminals.
-                        if let Some(w) = self.dashboard.selected_worker().cloned() {
-                            self.attach_pending = Some((w.tmux_session, w.tmux_window));
-                            self.should_quit = true;
+            KeyCode::Enter => {
+                match self.active_view {
+                    ActiveView::Dashboard => match self.dashboard.focus {
+                        super::dashboard::DashboardFocus::Workers => {
+                            // Attach to the selected worker's tmux window.
+                            // Actual tmux exec runs after we tear down ratatui
+                            // in the outer `run` loop — writing to a pending
+                            // slot avoids half-mode-switched terminals.
+                            if let Some(w) = self.dashboard.selected_worker().cloned().filter(|w| {
+                                crate::host::local_worker(&w.tmux_session, &w.tmux_window)
+                            }) {
+                                self.attach_pending = Some((w.tmux_session, w.tmux_window));
+                                self.should_quit = true;
+                            }
                         }
-                    }
-                    super::dashboard::DashboardFocus::Agents => {
-                        // Jump to DAG with the owner filter pre-set to the
-                        // agent whose row was selected.
-                        if let Some(agent) = self.dashboard.selected_agent_full().cloned() {
-                            self.dag.agent_filter =
-                                super::dag_view::AgentFilter::Specific(agent.agent_id);
-                            let _ = self.dag.refresh(pool).await;
-                            self.set_view(ActiveView::Dag);
+                        super::dashboard::DashboardFocus::Agents => {
+                            // Jump to DAG with the owner filter pre-set to the
+                            // agent whose row was selected.
+                            if let Some(agent) = self.dashboard.selected_agent_full().cloned() {
+                                self.dag.agent_filter =
+                                    super::dag_view::AgentFilter::Specific(agent.agent_id);
+                                let _ = self.dag.refresh(pool).await;
+                                self.set_view(ActiveView::Dag);
+                            }
                         }
-                    }
-                },
-                ActiveView::Dag => self.dag.toggle_detail(),
-                ActiveView::Logs => self.logs.toggle_detail(),
-                ActiveView::Tasks => self.tasks.toggle_detail(),
-                ActiveView::Knowledge => self.knowledge.toggle_body(),
-                _ => {}
-            },
+                    },
+                    ActiveView::Dag => self.dag.toggle_detail(),
+                    ActiveView::Logs => self.logs.toggle_detail(),
+                    ActiveView::Tasks => self.tasks.toggle_detail(),
+                    ActiveView::Knowledge => self.knowledge.toggle_body(),
+                    _ => {}
+                }
+            }
             KeyCode::Esc => match self.active_view {
                 ActiveView::Dag if self.dag.detail_open => self.dag.detail_open = false,
                 ActiveView::Tasks if self.tasks.detail_open => self.tasks.detail_open = false,
@@ -1552,6 +1544,9 @@ pub async fn reconcile_workers(pool: &PgPool) -> Result<(), anyhow::Error> {
 
     let mut by_session: HashMap<String, Vec<crate::models::worker::Worker>> = HashMap::new();
     for w in workers {
+        if !crate::host::local_worker(&w.tmux_session, &w.tmux_window) {
+            continue;
+        }
         by_session
             .entry(w.tmux_session.clone())
             .or_default()
@@ -1679,7 +1674,7 @@ pub async fn run(pool: &PgPool, config: &AppConfig) -> Result<(), anyhow::Error>
         });
     }
 
-    let mut app = App::new(agent_name);
+    let mut app = App::new(crate::host::local_name(agent_name));
 
     // Decouple refresh from input. Previously every keypress triggered
     // a full DB refresh cascade (~hundreds of ms) before the

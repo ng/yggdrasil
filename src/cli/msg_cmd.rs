@@ -68,13 +68,15 @@ pub async fn send_inner(
         .bind(&payload)
         .execute(pool)
         .await?;
+    }
 
-        // Inbox-only delivery is complete. A remote recipient may have no
-        // local tmux server, and an error here would invite a duplicate retry.
-        if no_spawn && !push {
-            println!("sent to {to_agent_name} (inbox)");
-            return Ok(());
-        }
+    if (no_spawn && !push) || !crate::host::is_local(to_agent_name) {
+        anyhow::ensure!(
+            recipient_exists,
+            "unknown recipient '{to_agent_name}' — use a registered host-qualified name"
+        );
+        println!("sent to {to_agent_name} (inbox only, skipping local tmux and spawn)");
+        return Ok(());
     }
 
     // Detect whether the recipient has a live tmux window. Propagate tmux

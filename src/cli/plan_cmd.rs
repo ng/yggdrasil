@@ -460,6 +460,10 @@ pub async fn run_with_reporter(
         .await?
         .ok_or_else(|| anyhow::anyhow!("repo vanished"))?;
 
+    anyhow::ensure!(
+        crate::host::is_local(agent_name),
+        "plan run requires a local agent"
+    );
     // Refuse to run a task whose blockers aren't all closed — that's the
     // supervisor's job; single-shot run should be a leaf operation.
     let deps = TaskRepo::new(pool).deps(task.task_id).await?;

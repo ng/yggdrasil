@@ -240,6 +240,11 @@ pub async fn spawn_with(
         anyhow::bail!("agent name {agent_name:?} must not contain '/' or control characters");
     }
 
+    let agent_name = crate::host::local_name(agent_name);
+    anyhow::ensure!(
+        crate::host::is_local(&agent_name),
+        "cannot spawn a remote agent locally"
+    );
     println!("Spawning agent '{agent_name}' for task: {task}");
 
     if !term.is_available().await {

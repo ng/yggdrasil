@@ -97,6 +97,48 @@ Leave off `--push` to avoid local tmux. Keep scheduler execution on one
 host. Neon shares coordination records, while worktrees, tmux and the
 [OKF corpus](src/knowledge/README.md) require separate host setup.
 
+## Messaging across computers
+
+Use the same initialized PostgreSQL database and `YGG_USER` on every machine.
+Select external mode and the direct runtime URL in each user's private
+`config.toml` (mode 0600). Remote connections require `sslmode=verify-full`.
+Keep owner credentials on the administration machine. Run `ygg db diagnose`
+and `ygg status` to check the connection. A database switch does not copy
+knowledge files or local worktrees to other machines.
+
+Set these in the user's Yggdrasil `.env` on **every** participating machine,
+changing the host ID on each computer. Use the same CLI version throughout.
+
+```dotenv
+YGG_USER=alice
+YGG_HOST_ID=laptop
+YGG_PRUNE_STALE_WARNINGS=1
+```
+
+Run `ygg prime` in a checkout named `api` to register `host+laptop+api`.
+For concurrent sessions, set a unique `YGG_AGENT_NAME` for each one.
+Names like `api@laptop-codex-a173` and `api@laptop-claude-a482` already
+identify their host and are preserved. Explicit CLI names are literal.
+
+```sh
+# From another machine
+ygg msg send --no-spawn --to host+laptop+api "Ready for review"
+# On the laptop in the api checkout
+ygg msg inbox
+```
+
+Remote recipients must be registered. Messages to them go to the inbox
+even with `--push`. With host IDs enabled, unqualified historical rows
+also receive inbox-only delivery. Use the owning machine for tmux actions.
+The watcher and scheduler remain database singletons. A watcher skips
+other hosts' tmux workers, so it cannot supervise a remote tmux session.
+
+The watcher suppresses duplicate warnings for an unchanged agent heartbeat.
+Optional `YGG_PRUNE_STALE_WARNINGS=1` removes up to 5,000 warnings older
+than 168 hours per watcher tick across the database. An agent still stale
+after its warning expires can trigger a new warning. Messages, task history
+and other event types are retained. Cleanup runs only when the watcher ticks.
+
 ## Architecture
 
 ```text

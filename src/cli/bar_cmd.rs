@@ -84,7 +84,7 @@ pub async fn execute(pool: &sqlx::PgPool) -> Result<(), anyhow::Error> {
 /// Returns None when the current session has no matching agent row, so the
 /// token line renders alone rather than erroring.
 async fn ygg_segment(pool: &sqlx::PgPool, j: &serde_json::Value) -> Option<String> {
-    let name = current_agent_name(j);
+    let name = crate::host::local_name(current_agent_name(j));
     let repo = AgentRepo::new(pool, crate::db::user_id());
     let agent = repo.get_by_name(&name).await.ok()??;
 

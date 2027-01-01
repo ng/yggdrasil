@@ -168,6 +168,7 @@ async fn watcher_flag_stale_does_not_mutate_agent_state() {
         "watcher must not mutate agent state"
     );
 
+    watcher.flag_stale_agents().await.unwrap();
     // Exactly one AgentStaleWarning event must have been emitted for this
     // agent since the watermark.
     let count: i64 = sqlx::query_scalar(
@@ -182,6 +183,23 @@ async fn watcher_flag_stale_does_not_mutate_agent_state() {
     .await
     .unwrap();
     assert_eq!(count, 1, "expected exactly one stale-warning event");
+
+    sqlx::query("UPDATE agents SET updated_at = now() - interval '1 hour' WHERE agent_id = $1")
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    watcher.flag_stale_agents().await.unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM events WHERE event_kind = 'agent_stale_warning' AND agent_id = $1 AND created_at >= $2",
+    ).bind(agent_id).bind(watermark).fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 2, "a new stale episode should emit another warning");
+    sqlx::query("INSERT INTO events (agent_id,event_kind,created_at) VALUES ($1,'message',now()-interval '9 days'),($1,'agent_stale_warning',now()-interval '8 days')")
+        .bind(agent_id).execute(&pool).await.unwrap();
+    watcher.prune_stale_warnings().await.unwrap();
+    let counts: (i64,i64) = sqlx::query_as("SELECT count(*) FILTER (WHERE event_kind='message'),count(*) FILTER (WHERE event_kind='agent_stale_warning') FROM events WHERE agent_id=$1")
+        .bind(agent_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(counts, (1, 2));
 
     teardown(&pool, repo_id, agent_id).await;
 }

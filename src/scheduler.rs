@@ -962,7 +962,12 @@ pub async fn dispatch_ready(pool: &PgPool, cfg: &SchedulerConfig) -> Result<i64,
         };
 
         let task_ref = format!("{prefix}-{seq}");
-        let agent_name = scheduler_agent_name(&prefix, seq, attempt, agent_slug.as_deref());
+        let agent_name = crate::host::local_name(scheduler_agent_name(
+            &prefix,
+            seq,
+            attempt,
+            agent_slug.as_deref(),
+        ));
         let prompt = format!(
             "{recovery}[ygg-scheduler] Task {task_ref} (attempt {attempt}): {title}\n\n{desc}\n\n\
              Run `ygg run claim {task_ref}` to bind your session, then implement and \

@@ -71,6 +71,7 @@ pub async fn handle(action: HookAction) -> anyhow::Result<()> {
         read_session_mapping,
     );
 
+    let agent_name = crate::host::local_name(agent_name);
     // Record session_id process-globally so downstream DB calls tag correctly.
     // Avoids the unsafe, non-thread-safe std::env::set_var.
     crate::models::event::set_cc_session_id(&session_id);
