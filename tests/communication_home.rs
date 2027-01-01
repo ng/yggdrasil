@@ -11,7 +11,7 @@ use ygg::{
 
 fn paint(view: &mut ChatView, me: &str, width: u16) -> String {
     let mut term = Terminal::new(TestBackend::new(width, 20)).unwrap();
-    term.draw(|f| view.render(f, f.area(), me, "Neon · ygg"))
+    term.draw(|f| view.render(f, f.area(), Default::default(), me))
         .unwrap();
     let buf = term.backend().buffer();
     (0..20)
@@ -39,10 +39,13 @@ async fn communication_home_keeps_replies_direct_and_leases_owned() {
     for width in [80, 132] {
         let text = paint(&mut view, &me, width);
         assert!(
-            text.contains("Neon · ygg") && text.contains("First note"),
+            text.contains("First note") && text.contains("→ You"),
             "{text}"
         );
     }
+    view.key(Right, &pool, &me).await;
+    view.refresh(&pool, &me).await;
+    assert!(paint(&mut view, &me, 80).contains("Inbox · 1"));
     for k in [Enter, Char('r'), Char('o'), Char('k'), Enter] {
         assert!(view.key(k, &pool, &me).await);
     }
@@ -51,6 +54,18 @@ async fn communication_home_keeps_replies_direct_and_leases_owned() {
         "ok"
     );
     assert_eq!(msg_cmd::inbox(&pool, &me, false).await.unwrap().len(), 1);
+    view.refresh(&pool, &me).await;
+    for width in [80, 162] {
+        let thread = paint(&mut view, &me, width);
+        assert!(
+            thread.contains("Conversation")
+                && thread.find("First note").unwrap() < thread.find("   ok").unwrap()
+        );
+    }
+    view.key(Esc, &pool, &me).await;
+    view.key(Left, &pool, &me).await;
+    view.refresh(&pool, &me).await;
+    assert!(paint(&mut view, &me, 80).contains("Recent ·"));
     view.key(Char('c'), &pool, &me).await;
     for c in other.chars() {
         view.key(KeyCode::Char(c), &pool, &me).await;

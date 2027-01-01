@@ -10,6 +10,7 @@ pub mod dag_view;
 pub mod dashboard;
 pub mod disclosure_governor;
 pub mod drill_stack;
+mod fleet;
 pub mod help;
 pub mod knowledge_view;
 pub mod lock_gantt;

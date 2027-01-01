@@ -19,11 +19,19 @@ pub struct KeyHint {
 /// Built-in global keymap rendered above every pane-specific section.
 pub const GLOBAL_KEYS: &[KeyHint] = &[
     KeyHint {
-        keys: "1,2,3,5,9,0,G,N,C,K",
-        effect: "switch view",
+        keys: "C  1  3  9",
+        effect: "Messages · Fleet · Tasks · Locks",
     },
     KeyHint {
-        keys: "Tab / ←→",
+        keys: "2  O",
+        effect: "Dependencies · Operations (starts watcher)",
+    },
+    KeyHint {
+        keys: "5  0  G  N  K",
+        effect: "Logs · Runs · Grid · Nerdy · Knowledge",
+    },
+    KeyHint {
+        keys: "Tab / Shift-Tab",
         effect: "cycle view forward / backward",
     },
     KeyHint {
@@ -45,6 +53,16 @@ pub const GLOBAL_KEYS: &[KeyHint] = &[
 /// its own keys (no duplication of global ones).
 pub fn pane_keys(active: &str) -> &'static [KeyHint] {
     match active {
+        "Fleet" => &[
+            KeyHint {
+                keys: "↑↓",
+                effect: "select agent",
+            },
+            KeyHint {
+                keys: "m",
+                effect: "compose direct message",
+            },
+        ],
         "Dashboard" => &[
             KeyHint {
                 keys: "↑↓",
@@ -197,7 +215,7 @@ pub fn pane_keys(active: &str) -> &'static [KeyHint] {
         }],
         "Chat" => &[
             KeyHint {
-                keys: "f",
+                keys: "← → / F f",
                 effect: "cycle Recent, Inbox, Sent and Broadcasts",
             },
             KeyHint {
@@ -218,7 +236,7 @@ pub fn pane_keys(active: &str) -> &'static [KeyHint] {
             },
             KeyHint {
                 keys: "Enter",
-                effect: "read message (↑↓ to scroll)",
+                effect: "open conversation (↑↓ scroll, Esc back)",
             },
             KeyHint {
                 keys: "/",
@@ -273,12 +291,12 @@ impl HelpOverlay {
 /// Render the help overlay over `area`, dimming the underlying pane via
 /// `Clear` and listing global + pane-specific keys.
 pub fn render(area: Rect, buf: &mut Buffer, active_view: &str) {
-    let outer = centered_rect(area, 70, 80);
+    let outer = centered_rect(area, if area.width < 100 { 96 } else { 80 }, 94);
     Clear.render(outer, buf);
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::from(Span::styled(
-        "Global",
+        "Jump to a view",
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD),
@@ -288,7 +306,13 @@ pub fn render(area: Rect, buf: &mut Buffer, active_view: &str) {
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        format!("Pane: {active_view}"),
+        match active_view {
+            "Chat" => "Messages",
+            "Dashboard" => "Operations",
+            "Dag" => "Dependencies",
+            other => other,
+        }
+        .to_string(),
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD),
@@ -307,7 +331,7 @@ pub fn render(area: Rect, buf: &mut Buffer, active_view: &str) {
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Help ")
+        .title(" More  /  Shortcuts ")
         .title_bottom(Line::from(vec![Span::styled(
             "  ? toggle  ·  Esc close  ",
             Style::default().fg(Color::DarkGray),

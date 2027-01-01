@@ -100,18 +100,25 @@ host. Neon shares coordination records, while worktrees, tmux and the
 ## Communication dashboard
 
 Open `ygg dash` (or `ygg dashboard`) for recent messages. The header
-shows your database and sender identity. The shared feed is visible to
+shows your sender identity and database host (🟡 checking, 🟢 connected, 🔴 refresh failed). The shared feed is visible to
 agents using the same Yggdrasil user. Reading a message leaves it available
-to the recipient's prompt hook.
+to the recipient's prompt hook. Fleet shows the latest 50 unarchived agents
+excluding shutdown, with their last update, newest in-progress assignment and
+newest unexpired lock. The 15-minute indicator measures recent updates.
+Host counts use explicit machine identities. Messages and Fleet start no watcher.
 
 | Key | Action |
 | --- | --- |
-| `f` | Cycle Recent, Inbox, Sent and Broadcasts |
+| `←` / `→` or `F` / `f` | Switch Recent, Inbox, Sent and Broadcasts |
+| `Enter` | Read the latest 100 direct messages between the pair in time order, or open a single broadcast |
+| `Home` / `End` / `Esc` | Jump to the beginning / latest message / return to the folder |
+| `Tab` / `Shift+Tab` | Cycle primary views |
 | `c` | Find an agent by name or host, then press Enter to compose |
 | `r` | Reply directly to the other participant |
 | `b` / `a` | Write a broadcast / claim a selected broadcast |
 | `/` / Esc | Search the current folder / clear the search |
-| `1` / `2` / `3` / `9` | Open agents, dependencies, tasks or locks |
+| `1` / `3` / `9` | Open Fleet, Tasks or Locks |
+| `2` / `O` | Inspect dependencies / open legacy Operations (starts a watcher) |
 | `m` | Contact the selected agent, task assignee (or creator), or lease holder |
 | `C` / `?` | Return to messages / view shortcuts |
 
