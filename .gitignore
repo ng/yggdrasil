@@ -8,3 +8,6 @@
 .env
 .reviews/
 .claude/settings.local.json
+.neon
+node_modules/
+.env.local
