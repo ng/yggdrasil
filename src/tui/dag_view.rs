@@ -240,7 +240,7 @@ impl DagView {
         }
     }
 
-    fn selected_task(&self) -> Option<(&Task, &str)> {
+    pub fn selected_task(&self) -> Option<(&Task, &str)> {
         let i = self.state.selected()?;
         match self.rows.get(i)? {
             RenderRow::Task { task, prefix, .. } => Some((task, prefix.as_str())),
@@ -322,12 +322,15 @@ impl DagView {
 
         // All open tasks across every repo, keyed by repo_id.
         let unfiltered_open: Vec<Task> = TaskRepo::new(pool)
-            .list(None, None)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|t| t.status != TaskStatus::Closed)
-            .collect();
+            .list_multi(
+                None,
+                Some(&[
+                    TaskStatus::Open,
+                    TaskStatus::InProgress,
+                    TaskStatus::Blocked,
+                ]),
+            )
+            .await?;
 
         if unfiltered_open.is_empty() {
             self.rows.clear();
@@ -529,7 +532,7 @@ impl DagView {
 
     pub fn render(&mut self, frame: &mut Frame, area: Rect) {
         let title = format!(
-            " Task graph — {} open across all repos  ·  sort: {}  (s=sort · a=agent · f=focus · c=clear){} ",
+            " Dependencies · m=contact — {} open across all repos  ·  sort: {}  (s=sort · a=agent · f=focus · c=clear){} ",
             self.rows
                 .iter()
                 .filter(|r| matches!(r, RenderRow::Task { .. }))

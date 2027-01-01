@@ -1,6 +1,6 @@
 # Yggdrasil
 
-Yggdrasil is a multi-agent coordination layer for AI coding agents. It gives fleets of Claude Code instances (or any CLI-driven agent) the infrastructure they need to work in the same codebase without colliding: resource locking, task tracking with dependency graphs, a scheduler for autonomous task execution, a real-time TUI dashboard, and inter-agent messaging. Built in Rust, backed by PostgreSQL. The CLI binary is `ygg`.
+Yggdrasil lets coding agents send messages, find the owner of a task, and coordinate edits across computers. Agents share PostgreSQL inboxes, task dependencies, and resource leases. The Rust CLI is `ygg`.
 
 > **Knowledge storage:** ADR 0015 removed embeddings, pgvector and similarity retrieval. `remember` and `learn` provide scoped notes and deterministic rules. Since ADR 0019 (M7) authoritative Open Knowledge Format (OKF) files are the only knowledge backend; `ygg init` initializes the corpus on fresh installations. [Implementation and release status](docs/managed-postgres-okf-status.md).
 
@@ -96,6 +96,71 @@ across sessions. Send to an already registered remote worker with
 Leave off `--push` to avoid local tmux. Keep scheduler execution on one
 host. Neon shares coordination records, while worktrees, tmux and the
 [OKF corpus](src/knowledge/README.md) require separate host setup.
+
+## Communication dashboard
+
+Open `ygg dash` (or `ygg dashboard`) for recent messages. The header
+shows your database and sender identity. The shared feed is visible to
+agents using the same Yggdrasil user. Reading a message leaves it available
+to the recipient's prompt hook.
+
+| Key | Action |
+| --- | --- |
+| `f` | Cycle Recent, Inbox, Sent and Broadcasts |
+| `c` | Find an agent by name or host, then press Enter to compose |
+| `r` | Reply directly to the other participant |
+| `b` / `a` | Write a broadcast / claim a selected broadcast |
+| `/` / Esc | Search the current folder / clear the search |
+| `1` / `2` / `3` / `9` | Open agents, dependencies, tasks or locks |
+| `m` | Contact the selected agent, task assignee (or creator), or lease holder |
+| `C` / `?` | Return to messages / view shortcuts |
+
+In the composer, Enter sends and Esc cancels. Direct messages go to the
+recipient's inbox without starting a worker or typing in their terminal.
+Task and lease messages start with an editable reference. Only your own
+active leases can be released in the Locks panel.
+
+## Messaging across computers
+
+Use the same initialized PostgreSQL database and `YGG_USER` on every machine.
+Select external mode and the direct runtime URL in each user's private
+`config.toml` (mode 0600). Remote connections require `sslmode=verify-full`.
+Keep owner credentials on the administration machine. Run `ygg db diagnose`
+and `ygg status` to check the connection. A database switch does not copy
+knowledge files or local worktrees to other machines.
+
+Set these in the user's Yggdrasil `.env` on **every** participating machine,
+changing the host ID on each computer. Use the same CLI version throughout.
+
+```dotenv
+YGG_USER=alice
+YGG_HOST_ID=laptop
+YGG_PRUNE_STALE_WARNINGS=1
+```
+
+Run `ygg prime` in a checkout named `api` to register `host+laptop+api`.
+For concurrent sessions, set a unique `YGG_AGENT_NAME` for each one.
+Names like `api@laptop-codex-a173` and `api@laptop-claude-a482` already
+identify their host and are preserved. Explicit CLI names are literal.
+
+```sh
+# From another machine
+ygg msg send --no-spawn --to host+laptop+api "Ready for review"
+# On the laptop in the api checkout
+ygg msg inbox
+```
+
+Remote recipients must be registered. Messages to them go to the inbox
+even with `--push`. With host IDs enabled, unqualified historical rows
+also receive inbox-only delivery. Use the owning machine for tmux actions.
+The watcher and scheduler remain database singletons. A watcher skips
+other hosts' tmux workers, so it cannot supervise a remote tmux session.
+
+The watcher suppresses duplicate warnings for an unchanged agent heartbeat.
+Optional `YGG_PRUNE_STALE_WARNINGS=1` removes up to 5,000 warnings older
+than 168 hours per watcher tick across the database. An agent still stale
+after its warning expires can trigger a new warning. Messages, task history
+and other event types are retained. Cleanup runs only when the watcher ticks.
 
 ## Architecture
 

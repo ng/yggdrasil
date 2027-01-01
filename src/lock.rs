@@ -52,12 +52,13 @@ impl<'a> LockManager<'a> {
     ) -> Result<ResourceLock, LockError> {
         let row: Option<ResourceLock> = sqlx::query_as::<_, ResourceLock>(
             r#"
-            WITH reap AS (
-                DELETE FROM locks WHERE resource_key = $1 AND expires_at < now()
-            )
             INSERT INTO locks (resource_key, agent_id, expires_at, user_id)
             VALUES ($1, $2, now() + make_interval(secs => $3), $4)
-            ON CONFLICT (resource_key) DO NOTHING
+            ON CONFLICT (resource_key) DO UPDATE
+            SET id=EXCLUDED.id, agent_id=EXCLUDED.agent_id, user_id=EXCLUDED.user_id,
+                acquired_at=EXCLUDED.acquired_at, heartbeat_at=EXCLUDED.heartbeat_at,
+                expires_at=EXCLUDED.expires_at
+            WHERE locks.expires_at <= now()
             RETURNING id, resource_key, agent_id, acquired_at, expires_at, heartbeat_at
             "#,
         )

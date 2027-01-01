@@ -45,6 +45,11 @@ pub async fn send_inner(
     push: bool,
     no_spawn: bool,
 ) -> Result<(), anyhow::Error> {
+    if (no_spawn && !push) || !crate::host::is_local(to_agent_name) {
+        deliver(pool, from_agent_name, Some(to_agent_name), body).await?;
+        println!("sent to {to_agent_name} (inbox only)");
+        return Ok(());
+    }
     let repo = AgentRepo::new(pool, crate::db::user_id());
     let from = repo.get_by_name(from_agent_name).await?;
     let to = repo.get_by_name(to_agent_name).await?;
@@ -68,13 +73,6 @@ pub async fn send_inner(
         .bind(&payload)
         .execute(pool)
         .await?;
-
-        // Inbox-only delivery is complete. A remote recipient may have no
-        // local tmux server, and an error here would invite a duplicate retry.
-        if no_spawn && !push {
-            println!("sent to {to_agent_name} (inbox)");
-            return Ok(());
-        }
     }
 
     // Detect whether the recipient has a live tmux window. Propagate tmux
@@ -246,28 +244,38 @@ pub fn print_inbox(msgs: &[Message]) {
     }
 }
 
+/// Inbox-only delivery for interactive clients. Never write to their terminal.
+pub async fn deliver(
+    pool: &PgPool,
+    from: &str,
+    to: Option<&str>,
+    body: &str,
+) -> anyhow::Result<Uuid> {
+    let repo = AgentRepo::new(pool, crate::db::user_id());
+    let recipient = match to {
+        Some(name) => Some(
+            repo.get_by_name(name)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("recipient not found"))?
+                .agent_id,
+        ),
+        None => None,
+    };
+    let sender = match repo.get_by_name(from).await? {
+        Some(agent) => agent.agent_id,
+        None => repo.register(from).await?.agent_id,
+    };
+    Ok(sqlx::query_scalar("INSERT INTO events (event_kind,agent_id,agent_name,recipient_agent_id,payload,user_id) VALUES ('message',$1,$2,$3,$4,$5) RETURNING id")
+    .bind(sender).bind(from).bind(recipient).bind(serde_json::json!({"body":body})).bind(crate::db::user_id()).fetch_one(pool).await?)
+}
+
 /// Send a broadcast message (no specific recipient). Any agent can claim it.
 pub async fn broadcast(
     pool: &PgPool,
     from_agent_name: &str,
     body: &str,
 ) -> Result<Uuid, anyhow::Error> {
-    let repo = AgentRepo::new(pool, crate::db::user_id());
-    let from = repo.get_by_name(from_agent_name).await?;
-    let from_id = from.as_ref().map(|a| a.agent_id);
-    let payload = serde_json::json!({ "body": body });
-
-    let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO events (event_kind, agent_id, agent_name, recipient_agent_id, payload)
-         VALUES ('message', $1, $2, NULL, $3)
-         RETURNING id",
-    )
-    .bind(from_id)
-    .bind(from_agent_name)
-    .bind(&payload)
-    .fetch_one(pool)
-    .await?;
-
+    let id = deliver(pool, from_agent_name, None, body).await?;
     println!("broadcast sent (id: {id})");
     Ok(id)
 }
@@ -278,6 +286,12 @@ pub async fn claim_broadcast(
     event_id: Uuid,
     agent_name: &str,
 ) -> Result<(), anyhow::Error> {
+    claim_inbox(pool, event_id, agent_name).await?;
+    println!("claimed by {agent_name}");
+    Ok(())
+}
+
+pub async fn claim_inbox(pool: &PgPool, event_id: Uuid, agent_name: &str) -> anyhow::Result<()> {
     let repo = AgentRepo::new(pool, crate::db::user_id());
     let agent = repo
         .get_by_name(agent_name)
@@ -299,7 +313,7 @@ pub async fn claim_broadcast(
     if rows == 0 {
         anyhow::bail!("message {event_id} not found or already claimed");
     }
-    println!("claimed by {agent_name}");
+
     Ok(())
 }
 

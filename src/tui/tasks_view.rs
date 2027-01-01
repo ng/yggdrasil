@@ -149,12 +149,15 @@ impl TasksView {
             .collect();
 
         let tasks: Vec<Task> = TaskRepo::new(pool)
-            .list(None, None)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|t| t.status != TaskStatus::Closed)
-            .collect();
+            .list_multi(
+                None,
+                Some(&[
+                    TaskStatus::Open,
+                    TaskStatus::InProgress,
+                    TaskStatus::Blocked,
+                ]),
+            )
+            .await?;
 
         let task_ids: Vec<Uuid> = tasks.iter().map(|t| t.task_id).collect();
         let edges: Vec<(Uuid, Uuid)> = sqlx::query_as::<_, (Uuid, Uuid)>(
@@ -293,7 +296,13 @@ impl TasksView {
     }
 
     pub fn render(&mut self, frame: &mut Frame, area: Rect) {
-        let base = format!(" Tasks ready ({} across all repos) ", self.rows.len());
+        let base = format!(
+            " Unblocked tasks · {} · m=contact ",
+            self.rows
+                .iter()
+                .filter(|r| matches!(r, TaskRow::Task { .. }))
+                .count()
+        );
         let title = if let Some((_, label)) = &self.pending_delete {
             format!("{base} ·  DELETE {label}? y / any=cancel")
         } else if self.flash.is_empty() {
