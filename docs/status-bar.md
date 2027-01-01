@@ -60,11 +60,41 @@ The binding is stored under `$CODEX_HOME/ygg/<thread-id>.name` (default
 `~/.codex/ygg`). It only tells the footer which agent to check. Continue
 passing the same `YGG_AGENT_NAME` to every CLI command.
 
-## Claude Code handoff
+## Claude Code on Windows
 
-The Windows Claude setup uses `~/.claude/statusline.js` and
-`~/.claude/ygg/<session-id>.name`. Keep that session mapping independent
-of Codex. The layout and indicators above are the target for Claude.
-The standalone Rust `ygg bar` command has its own output format.
+Tested with Node 24 and Ubuntu-24.04 under WSL2. Claude Code starts the
+script afresh on every draw, so it prints from a cache file and refreshes in a
+detached process, about every 30 seconds per session. It uses the same
+environment overrides as the Codex provider. On other systems it calls `ygg`
+from `PATH`, which is untested.
+
+After the name it adds two counts, each shown only when above zero: `✉` unread
+messages and `🔒` locks held by this agent.
+
+From the repository root, install a private copy. Run this again after updates.
+
+```powershell
+Copy-Item scripts/claude-statusline.js "$HOME/.claude/statusline.js"
+```
+
+Add this to `~/.claude/settings.json`, with the full path to your home folder:
+
+```json
+"statusLine": {
+  "type": "command",
+  "command": "node C:/Users/NAME/.claude/statusline.js",
+  "refreshInterval": 30
+}
+```
+
+From inside each Claude Code session, run `ygg prime` with its unique agent
+name, then bind that same name once:
+
+```powershell
+node "$HOME/.claude/statusline.js" --bind NAME
+```
+
+The binding is stored under `~/.claude/ygg/<session-id>.name`, independent of
+Codex. The standalone Rust `ygg bar` command has its own output format.
 For either client, switch between two sessions in one checkout and verify
 that the name and connection state follow the displayed session.
