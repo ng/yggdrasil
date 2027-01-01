@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "scripts": {
+    "build": "node scripts/neon-cli.mjs build",
+    "start": "node scripts/neon-cli.mjs run",
+    "db:migrate": "node scripts/neon-cli.mjs migrate"
+  },
+  "dependencies": {
+    "@neon/config": "^1.20.2",
+    "@neon/env": "^2.2.3"
+  }
+}
