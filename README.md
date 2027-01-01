@@ -167,7 +167,7 @@ One deliberate design choice: Yggdrasil is **global per user**, not per repo. On
 | `recover`   | Recover orphaned agents stuck in active states.                         |
 | `rollup`    | Per-repo activity summary over a time window.                           |
 | `reap`      | Purge stale locks / sessions. Safe to cron.                             |
-| `bar`       | Claude Code statusline generator (context pressure, cache rate, spend). |
+| `bar`       | Claude Code status line generator. See [status bars](docs/status-bar.md) for the Codex CLI provider and shared layout. |
 | `agent-tool`| Hook: record the tool an agent is about to call.                        |
 | `hook`      | Native Claude Code lifecycle hook handlers, including `SubagentStart`/`SubagentStop` tracking of native subagents. |
 
