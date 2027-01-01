@@ -19,6 +19,10 @@ pub async fn take_over(
     _config: &AppConfig,
     agent_name: &str,
 ) -> Result<InterruptSnapshot, anyhow::Error> {
+    anyhow::ensure!(
+        crate::host::is_local(agent_name),
+        "interrupt requires a local agent"
+    );
     let agent_repo = AgentRepo::new(pool, crate::db::user_id());
 
     let agent = agent_repo
@@ -51,6 +55,10 @@ pub async fn take_over(
 
 /// Hand back control to the agent: transition back to Idle.
 pub async fn hand_back(pool: &sqlx::PgPool, agent_name: &str) -> Result<(), anyhow::Error> {
+    anyhow::ensure!(
+        crate::host::is_local(agent_name),
+        "interrupt requires a local agent"
+    );
     let agent_repo = AgentRepo::new(pool, crate::db::user_id());
 
     let agent = agent_repo

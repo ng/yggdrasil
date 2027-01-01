@@ -1,493 +1,522 @@
-//! Chat panel — real-time message thread view with compose overlay.
-//!
-//! Shows all recent messages (directed + broadcast) in a scrollable
-//! list. Compose with `c` (type `@agent msg` for directed, or just
-//! `msg` for broadcast). Claim unclaimed broadcasts with Enter.
-//!
-//! Features:
-//! - **Detail overlay** (Enter on a directed msg): full body, sender,
-//!   recipient, timestamp. Esc closes.
-//! - **Filter** (`/`): type to filter messages by from_name, to_name,
-//!   or body (case-insensitive). Esc clears.
-//! - **Unread count**: tracks messages seen while the view is active;
-//!   `unread_count()` reports unseen messages for tab badges.
-
-use chrono::{DateTime, Utc};
-use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+//! Communication home. Reading a message here never consumes the hook inbox.
+use crate::{cli::msg_cmd, db::user_id};
+use chrono::{DateTime, Local, Utc};
+use crossterm::event::KeyCode;
+use ratatui::{
+    prelude::*,
+    widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap},
+};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::cli::msg_cmd;
-
-#[derive(Debug, Clone)]
-struct ChatMsg {
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct Message {
     id: Uuid,
-    from_name: String,
-    to_name: Option<String>,
+    sender: String,
+    recipient: Option<String>,
     body: String,
     created_at: DateTime<Utc>,
+    pending: bool,
 }
 
+#[derive(Default)]
+enum Mode {
+    #[default]
+    Browse,
+    Search,
+    Read,
+    Directory,
+    Write(Option<String>),
+}
+
+#[derive(Default)]
 pub struct ChatView {
-    messages: Vec<ChatMsg>,
-    state: ListState,
+    messages: Vec<Message>,
+    contacts: Vec<(String, DateTime<Utc>)>,
+    mode: Mode,
+    folder: usize,
+    filter: String,
+    draft: String,
+    query: String,
+    selection: ListState,
+    contact: ListState,
+    scroll: u16,
+    notice: String,
     loaded: bool,
-    pub compose: Option<ComposeState>,
-    pub flash: Option<String>,
-    /// UUID of the message shown in the detail overlay (Enter on directed msg).
-    detail: Option<Uuid>,
-    /// Active filter string — when `Some`, only matching messages are shown.
-    filter: Option<String>,
-    /// True when the filter input line is focused (typing mode).
-    filter_editing: bool,
-    /// Timestamp of the newest message seen (updated when view is active).
-    last_seen_ts: Option<DateTime<Utc>>,
+    offline: bool,
+    dirty: bool,
+    // Message identities plus MVCC row versions catch claims and edits.
+    revision: Option<(String, i64)>,
 }
 
-pub struct ComposeState {
-    pub buf: String,
-}
-
+const FOLDERS: [&str; 4] = ["Recent", "Inbox", "Sent", "Broadcasts"];
 impl ChatView {
     pub fn new() -> Self {
-        Self {
-            messages: Vec::new(),
-            state: ListState::default(),
-            loaded: false,
-            compose: None,
-            flash: None,
-            detail: None,
-            filter: None,
-            filter_editing: false,
-            last_seen_ts: None,
-        }
+        Self::default()
     }
-
-    pub fn composing(&self) -> bool {
-        self.compose.is_some()
-    }
-
-    pub fn compose_begin(&mut self) {
-        self.compose = Some(ComposeState { buf: String::new() });
-    }
-
-    pub fn compose_cancel(&mut self) {
-        self.compose = None;
-    }
-
-    pub fn compose_push(&mut self, c: char) {
-        if let Some(cs) = self.compose.as_mut() {
-            cs.buf.push(c);
-        }
-    }
-
-    pub fn compose_pop(&mut self) {
-        if let Some(cs) = self.compose.as_mut() {
-            cs.buf.pop();
-        }
-    }
-
-    /// Parse compose buffer and send. `@agent rest` = directed; plain text = broadcast.
-    pub async fn compose_commit(&mut self, pool: &PgPool, from_agent: &str) {
-        let Some(cs) = self.compose.take() else {
-            return;
-        };
-        let input = cs.buf.trim().to_string();
-        if input.is_empty() {
-            self.flash = Some("cancelled (empty)".into());
-            return;
-        }
-
-        if let Some(rest) = input.strip_prefix('@') {
-            if let Some(space) = rest.find(' ') {
-                let to = &rest[..space];
-                let body = rest[space + 1..].trim();
-                if body.is_empty() {
-                    self.flash = Some("cancelled (empty body)".into());
-                    return;
-                }
-                match msg_cmd::send(pool, from_agent, to, body, true).await {
-                    Ok(()) => self.flash = Some(format!("sent to {to}")),
-                    Err(e) => self.flash = Some(format!("send failed: {e}")),
-                }
-            } else {
-                self.flash = Some("usage: @agent message".into());
-            }
-        } else {
-            match msg_cmd::broadcast(pool, from_agent, &input).await {
-                Ok(_id) => self.flash = Some("broadcast sent".into()),
-                Err(e) => self.flash = Some(format!("broadcast failed: {e}")),
-            }
-        }
-    }
-
-    // ── detail overlay ──────────────────────────────────────────────
-
-    /// True when the detail popup is visible.
-    pub fn detail_open(&self) -> bool {
-        self.detail.is_some()
-    }
-
-    /// Open detail overlay for the currently selected message, but only
-    /// if it is a directed message (broadcasts use Enter to claim).
-    pub fn detail_selected(&mut self) {
-        let Some(idx) = self.state.selected() else {
-            return;
-        };
-        let indices = self.visible_indices();
-        if let Some(&real) = indices.get(idx) {
-            if let Some(msg) = self.messages.get(real) {
-                if msg.to_name.is_some() {
-                    self.detail = Some(msg.id);
-                }
-            }
-        }
-    }
-
-    pub fn detail_close(&mut self) {
-        self.detail = None;
-    }
-
-    // ── filter ──────────────────────────────────────────────────────
-
-    /// True when the filter input line is focused (typing mode).
-    pub fn filter_editing(&self) -> bool {
-        self.filter_editing
-    }
-
-    /// Enter filter-editing mode. If a filter is already set, resume editing it.
-    pub fn filter_begin(&mut self) {
-        self.filter_editing = true;
-        if self.filter.is_none() {
-            self.filter = Some(String::new());
-        }
-    }
-
-    pub fn filter_push(&mut self, c: char) {
-        if let Some(f) = self.filter.as_mut() {
-            f.push(c);
-        }
-    }
-
-    pub fn filter_pop(&mut self) {
-        if let Some(f) = self.filter.as_mut() {
-            f.pop();
-        }
-    }
-
-    /// Stop editing the filter. If the text is empty, clear the filter entirely.
-    pub fn filter_accept(&mut self) {
-        self.filter_editing = false;
-        if self.filter.as_ref().map_or(true, |f| f.is_empty()) {
-            self.filter = None;
-        }
-        // Reset selection to stay in bounds of the now-visible list.
-        self.clamp_selection();
-    }
-
-    /// Clear the filter and exit editing mode.
-    pub fn filter_clear(&mut self) {
-        self.filter = None;
-        self.filter_editing = false;
-        self.clamp_selection();
-    }
-
-    // ── unread count ────────────────────────────────────────────────
-
-    /// Number of messages that arrived since the user last viewed the Chat pane.
     pub fn unread_count(&self) -> usize {
-        match self.last_seen_ts {
-            Some(ts) => self.messages.iter().filter(|m| m.created_at > ts).count(),
-            None => self.messages.len(),
-        }
+        self.revision.as_ref().map_or(0, |r| r.1 as usize)
+    }
+    pub fn needs_refresh(&self) -> bool {
+        self.dirty
     }
 
-    /// Mark all current messages as seen (call when Chat pane is active).
-    pub fn mark_seen(&mut self) {
-        if let Some(newest) = self.messages.iter().map(|m| m.created_at).max() {
-            self.last_seen_ts = Some(newest);
-        }
+    fn selected(&self) -> Option<&Message> {
+        self.visible()
+            .get(self.selection.selected().unwrap_or(0))
+            .copied()
     }
-
-    // ── claim / scroll / refresh ────────────────────────────────────
-
-    /// Claim the selected broadcast message.
-    pub async fn claim_selected(&mut self, pool: &PgPool, agent_name: &str) {
-        let Some(idx) = self.state.selected() else {
-            return;
-        };
-        let indices = self.visible_indices();
-        let Some(&real) = indices.get(idx) else {
-            return;
-        };
-        let Some(msg) = self.messages.get(real) else {
-            return;
-        };
-        if msg.to_name.is_some() {
-            self.flash = Some("not a broadcast — already directed".into());
-            return;
-        }
-        match msg_cmd::claim_broadcast(pool, msg.id, agent_name).await {
-            Ok(()) => self.flash = Some(format!("claimed by {agent_name}")),
-            Err(e) => self.flash = Some(format!("claim failed: {e}")),
-        }
-    }
-
-    pub fn select_next(&mut self) {
-        let count = self.visible_indices().len();
-        if count > 0 {
-            let i = self.state.selected().unwrap_or(0);
-            self.state.select(Some((i + 1).min(count - 1)));
-        }
-    }
-
-    pub fn select_prev(&mut self) {
-        let i = self.state.selected().unwrap_or(0);
-        self.state.select(Some(i.saturating_sub(1)));
-    }
-
-    pub async fn refresh(&mut self, pool: &PgPool) -> Result<(), anyhow::Error> {
-        self.loaded = true;
-        let msgs = msg_cmd::all_messages(pool, 24, 200).await?;
-        self.messages = msgs
-            .into_iter()
-            .map(|m| ChatMsg {
-                id: m.id,
-                from_name: m.from_name,
-                to_name: m.to_name,
-                body: m.body,
-                created_at: m.created_at,
+    fn visible(&self) -> Vec<&Message> {
+        let q = self.filter.to_lowercase();
+        self.messages
+            .iter()
+            .filter(|m| {
+                q.is_empty()
+                    || m.sender.to_lowercase().contains(&q)
+                    || m.recipient
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&q)
+                    || m.body.to_lowercase().contains(&q)
             })
-            .collect();
-        // all_messages returns newest-first; reverse for chronological display
-        self.messages.reverse();
+            .collect()
+    }
+    fn recipients(&self) -> Vec<&(String, DateTime<Utc>)> {
+        let q = self.query.to_lowercase();
+        self.contacts
+            .iter()
+            .filter(|(name, _)| name.to_lowercase().contains(&q))
+            .collect()
+    }
+    pub fn write(&mut self, to: Option<String>, draft: String) {
+        self.mode = Mode::Write(to);
+        self.draft = draft;
+        self.notice.clear();
+    }
+    fn reply(&mut self, me: &str) {
+        if let Some(m) = self.selected() {
+            let target = if m.sender == me {
+                m.recipient.clone()
+            } else {
+                Some(m.sender.clone())
+            };
+            if let Some(name) = target {
+                self.write(Some(name), String::new())
+            } else {
+                self.notice = "Use b for a new broadcast".into();
+            }
+        }
+    }
+    fn reset(&mut self) {
+        self.mode = Mode::Browse;
+        self.selection.select(Some(0));
+        self.scroll = 0;
+        self.filter.clear();
+        self.notice.clear();
+    }
 
-        self.clamp_selection();
+    // A small revision check avoids downloading unchanged bodies every tick.
+    // A folder has its own limit so busy project traffic cannot evict the inbox.
+    pub async fn refresh(&mut self, pool: &PgPool, me: &str) {
+        self.dirty = false;
+        self.offline = self.load(pool, me).await.is_err();
+    }
+
+    async fn load(&mut self, pool: &PgPool, me: &str) -> Result<(), sqlx::Error> {
+        let head:(String,i64)=sqlx::query_as(
+            "SELECT md5(COALESCE(string_agg(e.id::text || ':' || e.xmin::text, ',' ORDER BY e.id),'')),
+             count(*) FILTER (WHERE a.agent_name=$2 AND a.user_id=$1 AND e.created_at>COALESCE(a.message_cursor,'-infinity'))
+             FROM events e LEFT JOIN agents a ON a.agent_id=e.recipient_agent_id
+             WHERE e.event_kind='message'")
+            .bind(user_id()).bind(me).fetch_one(pool).await?;
+        if self.revision.as_ref() == Some(&head) {
+            return Ok(());
+        }
+        let old = self.selected().map(|m| m.id);
+        let rows=sqlx::query_as::<_,Message>(
+            "SELECT e.id,e.agent_name sender,a.agent_name recipient,COALESCE(e.payload->>'body','') body,e.created_at,
+             COALESCE(a.agent_name=$2 AND e.created_at>COALESCE(a.message_cursor,'-infinity'),false) pending
+             FROM events e LEFT JOIN agents a ON a.agent_id=e.recipient_agent_id
+             LEFT JOIN agents s ON s.agent_id=e.agent_id
+             WHERE e.event_kind='message'
+             AND COALESCE(NULLIF(e.user_id,''),s.user_id,a.user_id)=$1
+             AND CASE $3::int WHEN 1 THEN a.agent_name=$2 WHEN 2 THEN e.agent_name=$2 WHEN 3 THEN e.recipient_agent_id IS NULL ELSE true END
+             ORDER BY e.created_at DESC,e.id DESC LIMIT 100")
+            .bind(user_id()).bind(me).bind(self.folder as i32).fetch_all(pool).await?;
+        self.messages = rows;
+        self.loaded = true;
+        self.revision = Some(head);
+        let pos = old.and_then(|id| self.visible().iter().position(|m| m.id == id));
+        if old.is_some() && pos.is_none() && matches!(self.mode, Mode::Read) {
+            self.mode = Mode::Browse;
+            self.notice = "Message no longer in this folder".into();
+        }
+        self.selection.select(Some(pos.unwrap_or(0)));
         Ok(())
     }
 
-    // ── render ───────────────────────────────────────────────────────
-
-    pub fn render(&mut self, frame: &mut Frame, area: Rect) {
-        if !self.loaded {
-            let p = Paragraph::new(" loading messages… ")
-                .block(Block::default().borders(Borders::ALL).title(" Chat "));
-            frame.render_widget(p, area);
-            return;
-        }
-
-        let visible = self.visible_indices();
-
-        if self.messages.is_empty() || (visible.is_empty() && self.filter.is_none()) {
-            let hint = if let Some(ref f) = self.flash {
-                format!(" {f} ")
-            } else {
-                " no messages in last 24h · press [c] to compose ".into()
-            };
-            let p =
-                Paragraph::new(hint).block(Block::default().borders(Borders::ALL).title(" Chat "));
-            frame.render_widget(p, area);
-            if self.compose.is_some() {
-                self.render_compose_overlay(frame, area);
+    pub async fn key(&mut self, code: KeyCode, pool: &PgPool, me: &str) -> bool {
+        use KeyCode::*;
+        match &self.mode {
+            Mode::Write(to) => {
+                let to = to.clone();
+                match code {
+                    Esc => {
+                        self.mode = Mode::Browse;
+                        self.notice.clear()
+                    }
+                    Backspace => {
+                        self.draft.pop();
+                    }
+                    Char(c) => self.draft.push(c),
+                    Enter if !self.draft.trim().is_empty() => {
+                        match msg_cmd::deliver(pool, me, to.as_deref(), self.draft.trim()).await {
+                            Ok(_) => {
+                                self.folder = if to.is_some() { 2 } else { 3 };
+                                self.reset();
+                                self.messages.clear();
+                                self.draft.clear();
+                                self.notice = to
+                                    .map(|t| format!("Sent to {t}"))
+                                    .unwrap_or_else(|| "Broadcast sent".into());
+                                self.invalidate();
+                            }
+                            Err(_) => {
+                                self.notice =
+                                    "Send failed. Check recipient and connection. Draft kept."
+                                        .into()
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
-            return;
+            Mode::Directory => match code {
+                Esc => self.mode = Mode::Browse,
+                Char(c) => {
+                    self.query.push(c);
+                    self.contact.select(Some(0))
+                }
+                Backspace => {
+                    self.query.pop();
+                    self.contact.select(Some(0))
+                }
+                Up | Down => {
+                    let len = self.recipients().len();
+                    move_by(&mut self.contact, code, len)
+                }
+                Enter => {
+                    if let Some((name, _)) =
+                        self.recipients().get(self.contact.selected().unwrap_or(0))
+                    {
+                        self.write(Some(name.clone()), String::new());
+                    }
+                }
+                _ => {}
+            },
+            Mode::Search => {
+                match code {
+                    Esc => {
+                        self.filter.clear();
+                        self.mode = Mode::Browse
+                    }
+                    Enter => self.mode = Mode::Browse,
+                    Char(c) => self.filter.push(c),
+                    Backspace => {
+                        self.filter.pop();
+                    }
+                    _ => {}
+                }
+                self.selection.select(Some(0));
+            }
+            Mode::Read => match code {
+                Esc | Enter => self.mode = Mode::Browse,
+                Char('r') => self.reply(me),
+                Down => self.scroll = self.scroll.saturating_add(1),
+                Up => self.scroll = self.scroll.saturating_sub(1),
+                _ => {}
+            },
+            Mode::Browse => {
+                self.notice.clear();
+                match code {
+                    Char('c') => {
+                        let contacts=sqlx::query_as("SELECT agent_name,max(updated_at) FROM agents WHERE user_id=$1 AND archived_at IS NULL GROUP BY agent_name ORDER BY max(updated_at) DESC,agent_name")
+                            .bind(user_id()).fetch_all(pool).await;
+                        match contacts {
+                            Ok(rows) => {
+                                self.contacts = rows;
+                                self.query.clear();
+                                self.contact.select(Some(0));
+                                self.mode = Mode::Directory;
+                            }
+                            Err(_) => self.notice = "Unable to load agent directory".into(),
+                        }
+                    }
+                    Char('b') => self.write(None, String::new()),
+                    Char('r') => self.reply(me),
+                    Char('a') => {
+                        if let Some(m) = self.selected().filter(|m| m.recipient.is_none()) {
+                            self.notice = match msg_cmd::claim_inbox(pool, m.id, me).await {
+                                Ok(()) => "Broadcast claimed".into(),
+                                Err(_) => {
+                                    "Could not claim broadcast. Check your agent registration."
+                                        .into()
+                                }
+                            };
+                            self.invalidate()
+                        }
+                    }
+                    Char('/') => self.mode = Mode::Search,
+                    Char('f') => {
+                        self.folder = (self.folder + 1) % 4;
+                        self.reset();
+                        self.invalidate();
+                        self.messages.clear();
+                        self.loaded = false;
+                    }
+                    Esc => self.reset(),
+                    Enter if self.selected().is_some() => {
+                        self.mode = Mode::Read;
+                        self.scroll = 0;
+                    }
+                    Up | Down => {
+                        let len = self.visible().len();
+                        move_by(&mut self.selection, code, len);
+                    }
+                    _ => return false,
+                }
+            }
         }
+        true
+    }
+    fn invalidate(&mut self) {
+        self.revision = None;
+        self.dirty = true;
+    }
 
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(3), Constraint::Length(1)])
-            .split(area);
-
-        let items: Vec<ListItem> = visible
-            .iter()
-            .map(|&i| {
-                let m = &self.messages[i];
-                let ts = m.created_at.format("%H:%M");
-                let arrow = match &m.to_name {
-                    Some(to) => format!("{} → {}", m.from_name, to),
-                    None => format!("{} → ALL", m.from_name),
-                };
-                let body = truncate(&m.body, 60);
-                let style = if m.to_name.is_none() {
-                    Style::default().fg(Color::Yellow)
-                } else {
-                    Style::default().fg(Color::Gray)
-                };
-                ListItem::new(Line::from(vec![
-                    Span::styled(format!("{ts}  "), Style::default().fg(Color::DarkGray)),
-                    Span::styled(format!("{arrow:<28}"), style),
-                    Span::raw(body),
-                ]))
-            })
-            .collect();
-
-        let title = if self.filter.is_some() {
-            format!(
-                " Chat · {}/{} msg(s) · 24h ",
-                visible.len(),
-                self.messages.len()
-            )
+    pub fn render(&mut self, frame: &mut Frame, area: Rect, me: &str, db: &str) {
+        let [nav, identity, folders, main, status, keys] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+        let title = if area.width >= 94 {
+            " [C] Messages   [1] Agents   [2] Dependencies   [3] Tasks   [9] Locks   [?] Help"
         } else {
-            format!(" Chat · {} msg(s) · 24h ", self.messages.len())
+            " [C] Messages  1 Agents  2 DAG  3 Tasks  9 Locks  ? Help"
         };
-        let list = List::new(items)
-            .block(Block::default().borders(Borders::ALL).title(title))
-            .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
-
-        frame.render_stateful_widget(list, chunks[0], &mut self.state);
-
-        // Hint bar
-        let hint = if let Some(ref f) = self.flash {
-            f.clone()
-        } else if self.filter_editing {
-            let txt = self.filter.as_deref().unwrap_or("");
-            format!(" filter: {txt}█  (Enter=accept  Esc=clear)")
-        } else if let Some(ref f) = self.filter {
-            format!(" filter: {f}  (/=edit  Esc=clear)")
-        } else {
-            " c=compose  ↑↓=scroll  Enter=detail/claim  /=filter".into()
-        };
+        let mut header = Line::from(title).bold().cyan();
+        if header.width() + Span::raw(db).width() > area.width as usize {
+            header = Line::from(" Messages   ? Help").bold().cyan();
+        }
+        frame.render_widget(header, nav);
+        frame.render_widget(Line::from(db).right_aligned().yellow().bold(), nav);
         frame.render_widget(
-            Paragraph::new(hint).style(Style::default().fg(Color::DarkGray)),
-            chunks[1],
+            Line::from(vec![Span::raw("  You  ").dark_gray(), Span::raw(me).bold()]),
+            identity,
+        );
+        frame.render_widget(
+            Line::from(
+                FOLDERS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        let label = format!(" {name} ");
+                        if i == self.folder {
+                            Span::raw(label).black().on_cyan().bold()
+                        } else {
+                            Span::raw(label).gray()
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            folders,
         );
 
-        if self.compose.is_some() {
-            self.render_compose_overlay(frame, area);
-        }
-        if self.detail.is_some() {
-            self.render_detail_overlay(frame, area);
-        }
-    }
-
-    // ── overlays ────────────────────────────────────────────────────
-
-    fn render_compose_overlay(&self, frame: &mut Frame, area: Rect) {
-        let Some(cs) = &self.compose else {
-            return;
-        };
-        let w = area.width.min(60);
-        let h = 5u16;
-        let x = area.x + area.width.saturating_sub(w) / 2;
-        let y = area.y + area.height.saturating_sub(h) / 2;
-        let popup = Rect::new(x, y, w, h);
-
-        Clear.render(popup, frame.buffer_mut());
-
-        let display = format!("{}█", cs.buf);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .title(" compose (@agent msg = directed, plain = broadcast) ")
-            .border_style(Style::default().fg(Color::Cyan));
-        let p = Paragraph::new(display)
-            .block(block)
-            .style(Style::default().fg(Color::Yellow))
-            .wrap(Wrap { trim: false });
-        frame.render_widget(p, popup);
-    }
-
-    fn render_detail_overlay(&self, frame: &mut Frame, area: Rect) {
-        let Some(msg) = self.messages.iter().find(|m| self.detail == Some(m.id)) else {
-            return;
-        };
-
-        let w = area.width.min(72);
-        let h = area.height.min(16).max(8);
-        let x = area.x + area.width.saturating_sub(w) / 2;
-        let y = area.y + area.height.saturating_sub(h) / 2;
-        let popup = Rect::new(x, y, w, h);
-
-        Clear.render(popup, frame.buffer_mut());
-
-        let to_label = msg.to_name.as_deref().unwrap_or("ALL");
-        let ts = msg.created_at.format("%Y-%m-%d %H:%M:%S UTC");
-        let mut lines: Vec<Line> = vec![
-            Line::from(vec![
-                Span::styled("From: ", Style::default().fg(Color::Cyan)),
-                Span::raw(msg.from_name.clone()),
-            ]),
-            Line::from(vec![
-                Span::styled("  To: ", Style::default().fg(Color::Cyan)),
-                Span::raw(to_label.to_string()),
-            ]),
-            Line::from(vec![
-                Span::styled("Time: ", Style::default().fg(Color::Cyan)),
-                Span::raw(ts.to_string()),
-            ]),
-            Line::from(""),
-        ];
-        // Wrap long body into lines that fit the popup width (minus borders).
-        // Uses char iteration to avoid panicking on multi-byte UTF-8.
-        let body_width = (w as usize).saturating_sub(4).max(1);
-        for raw_line in msg.body.lines() {
-            let mut chunk = String::new();
-            let mut count = 0usize;
-            for ch in raw_line.chars() {
-                if count == body_width {
-                    lines.push(Line::from(std::mem::take(&mut chunk)));
-                    count = 0;
-                }
-                chunk.push(ch);
-                count += 1;
-            }
-            lines.push(Line::from(chunk));
-        }
-
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .title(" Message Detail ")
-            .title_bottom(Line::from(vec![Span::styled(
-                "  Esc close  ",
-                Style::default().fg(Color::DarkGray),
-            )]))
-            .border_style(Style::default().fg(Color::Green));
-        let p = Paragraph::new(lines)
-            .block(block)
-            .wrap(Wrap { trim: false });
-        frame.render_widget(p, popup);
-    }
-
-    // ── helpers ─────────────────────────────────────────────────────
-
-    /// Return indices into `self.messages` that pass the current filter.
-    fn visible_indices(&self) -> Vec<usize> {
-        match &self.filter {
-            None => (0..self.messages.len()).collect(),
-            Some(f) => {
-                let needle = f.to_lowercase();
-                (0..self.messages.len())
-                    .filter(|&i| {
-                        let m = &self.messages[i];
-                        m.from_name.to_lowercase().contains(&needle)
-                            || m.to_name
-                                .as_ref()
-                                .map_or(false, |t| t.to_lowercase().contains(&needle))
-                            || m.body.to_lowercase().contains(&needle)
-                    })
-                    .collect()
-            }
-        }
-    }
-
-    /// Keep the selection index within bounds of the visible list.
-    fn clamp_selection(&mut self) {
-        let count = self.visible_indices().len();
-        if count == 0 {
-            self.state.select(None);
+        let visible = self.visible();
+        let selected = self.selected().cloned();
+        let count = visible.len();
+        let list_width = if area.width >= 94 {
+            area.width * 2 / 5
         } else {
-            let i = self.state.selected().unwrap_or(0);
-            self.state.select(Some(i.min(count - 1)));
+            area.width
+        };
+        let [list_area, preview] =
+            Layout::horizontal([Constraint::Length(list_width), Constraint::Min(0)]).areas(main);
+        let items = visible
+            .iter()
+            .map(|m| {
+                let name = if m.sender == me {
+                    format!("To {}", m.recipient.as_deref().unwrap_or("everyone"))
+                } else {
+                    m.sender.clone()
+                };
+                let mark = if m.pending {
+                    "● "
+                } else if m.recipient.is_none() {
+                    "◈ "
+                } else {
+                    "  "
+                };
+                ListItem::new(vec![
+                    Line::from(vec![
+                        Span::raw(mark).cyan(),
+                        Span::raw(
+                            m.created_at
+                                .with_timezone(&Local)
+                                .format("%m/%d %H:%M  ")
+                                .to_string(),
+                        )
+                        .dark_gray(),
+                        Span::raw(name).bold(),
+                    ]),
+                    Line::from(format!(
+                        "  {}",
+                        m.body.split_whitespace().collect::<Vec<_>>().join(" ")
+                    ))
+                    .gray(),
+                ])
+            })
+            .collect::<Vec<_>>();
+        let block = Block::bordered()
+            .title(format!(" {} · {} ", FOLDERS[self.folder], count))
+            .border_style(Style::default().fg(Color::DarkGray));
+        if count == 0 {
+            let hint = if !self.loaded {
+                "Connecting…"
+            } else if !self.filter.is_empty() {
+                "No matches. Esc clears search."
+            } else {
+                "No messages here. Press c to choose an agent."
+            };
+            frame.render_widget(
+                Paragraph::new(hint).wrap(Wrap { trim: true }).block(block),
+                list_area,
+            );
+        } else {
+            let list = List::new(items)
+                .block(block)
+                .highlight_style(Style::default().bg(Color::Rgb(34, 58, 78)))
+                .highlight_symbol("▌");
+            frame.render_stateful_widget(list, list_area, &mut self.selection);
         }
+        if preview.width > 0 || matches!(self.mode, Mode::Read) {
+            let full = matches!(self.mode, Mode::Read);
+            let rect = if full { main } else { preview };
+            frame.render_widget(Clear, rect);
+            if let Some(m) = selected {
+                let text = vec![
+                    Line::from(format!(" From  {}", m.sender)).cyan().bold(),
+                    Line::from(format!(
+                        " To    {}",
+                        m.recipient.as_deref().unwrap_or("Everyone")
+                    ))
+                    .yellow(),
+                    Line::from(format!(
+                        " {}",
+                        m.created_at
+                            .with_timezone(&Local)
+                            .format("%a %d %b  %H:%M %Z")
+                    ))
+                    .dark_gray(),
+                    Line::raw(""),
+                ];
+                let mut lines = text;
+                lines.extend(m.body.lines().map(|s| Line::raw(format!(" {s}"))));
+                frame.render_widget(
+                    Paragraph::new(lines)
+                        .block(Block::bordered().title(" Message "))
+                        .scroll((if full { self.scroll } else { 0 }, 0))
+                        .wrap(Wrap { trim: false }),
+                    rect,
+                );
+            } else {
+                frame.render_widget(Paragraph::new("\n Select a message to read it here.\n\n c   Find an agent\n b   Broadcast to everyone").block(Block::bordered().title(" Message ")),rect);
+            }
+        }
+        let hint = match &self.mode {
+            Mode::Directory => {
+                frame.render_widget(Clear, main);
+                let contacts = self.recipients();
+                let rows = contacts
+                    .iter()
+                    .map(|(name, ts)| {
+                        ListItem::new(format!(
+                            " {}  {}",
+                            ts.with_timezone(&Local).format("%m/%d %H:%M"),
+                            name
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                let title = format!(" Find agent · {} matches · last activity ", rows.len());
+                frame.render_stateful_widget(
+                    List::new(rows)
+                        .block(Block::bordered().title(title))
+                        .highlight_style(Style::default().black().on_cyan()),
+                    main,
+                    &mut self.contact,
+                );
+                " ↑↓ Select    Enter Write    Esc Cancel"
+            }
+            Mode::Write(to) => {
+                frame.render_widget(Clear, main);
+                let title = to
+                    .as_ref()
+                    .map(|n| format!(" To {n} "))
+                    .unwrap_or_else(|| " Broadcast to everyone ".into());
+                let text = format!("{}▌", self.draft);
+                let width = main.width.saturating_sub(2).max(1) as usize;
+                let height = main.height.saturating_sub(2) as usize;
+                let scroll = Span::raw(text.as_str())
+                    .width()
+                    .div_ceil(width)
+                    .saturating_sub(height) as u16;
+                frame.render_widget(
+                    Paragraph::new(text)
+                        .scroll((scroll, 0))
+                        .wrap(Wrap { trim: false })
+                        .block(Block::bordered().title(title).cyan()),
+                    main,
+                );
+                " Enter Send    Esc Cancel"
+            }
+            Mode::Read => " ↑↓ Scroll    r Reply    Esc Back",
+            Mode::Search => " Enter Apply    Esc Clear",
+            Mode::Browse => {
+                if area.width >= 93 {
+                    " ↑↓ Select   Enter Read   c New   r Reply   b Broadcast   a Claim   f Folder   / Search   q Quit"
+                } else {
+                    " ↕ Move  Enter Read  c New  r Reply  b All  f Folder  / Find  ? Help  q Quit"
+                }
+            }
+        };
+        let message = match self.mode {
+            Mode::Directory => format!(" Agent  {}▌", self.query),
+            Mode::Search => format!(" Search  {}▌", self.filter),
+            _ if self.offline => " Connection lost · retrying".into(),
+            _ if !self.notice.is_empty() => format!(" {}", self.notice),
+            _ if !self.filter.is_empty() => format!(" Matching “{}” · Esc clear", self.filter),
+            _ => format!(
+                " ● {} pending delivery to your agent   ·   Latest 100 per folder",
+                self.unread_count()
+            ),
+        };
+        frame.render_widget(Line::from(message).yellow(), status);
+        frame.render_widget(Line::from(hint).cyan(), keys);
     }
 }
-
-fn truncate(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
+fn move_by(state: &mut ListState, key: KeyCode, len: usize) {
+    let old = state.selected().unwrap_or(0);
+    state.select(if len == 0 {
+        None
+    } else if key == KeyCode::Up {
+        Some(old.saturating_sub(1))
     } else {
-        let mut out: String = s.chars().take(n.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    }
+        Some((old + 1).min(len - 1))
+    });
 }

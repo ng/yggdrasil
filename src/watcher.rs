@@ -151,6 +151,11 @@ impl Watcher {
                 0
             }
         };
+        if std::env::var("YGG_PRUNE_STALE_WARNINGS").as_deref() == Ok("1")
+            && let Err(e) = self.prune_stale_warnings().await
+        {
+            tracing::warn!(error = %e, "stale warning cleanup failed");
+        }
         let stale = match self.flag_stale_agents().await {
             Ok(n) => n,
             Err(e) => {
@@ -238,6 +243,9 @@ impl Watcher {
         let repo = WorkerRepo::new(&self.pool);
         let mut n = 0u64;
         for w in workers {
+            if !crate::host::local_worker(&w.tmux_session, &w.tmux_window) {
+                continue;
+            }
             // Branch name follows the plan_cmd scheme: ygg/<prefix>-<seq>
             let branch = derive_branch(&w.tmux_window);
             let (pushed, merged, pr) = inspect_delivery(&w.worktree_path, branch.as_deref());
@@ -269,6 +277,9 @@ impl Watcher {
         use std::collections::{HashMap, HashSet};
         let mut by_session: HashMap<String, Vec<Worker>> = HashMap::new();
         for w in workers {
+            if !crate::host::local_worker(&w.tmux_session, &w.tmux_window) {
+                continue;
+            }
             by_session
                 .entry(w.tmux_session.clone())
                 .or_default()
@@ -377,6 +388,20 @@ impl Watcher {
         Ok(count)
     }
 
+    /// Bound cleanup work per tick. Never remove messages or other event kinds.
+    pub async fn prune_stale_warnings(&self) -> Result<u64, sqlx::Error> {
+        Ok(sqlx::query(
+            "DELETE FROM events WHERE event_kind = 'agent_stale_warning' AND id IN (
+                SELECT id FROM events WHERE event_kind = 'agent_stale_warning'
+                AND created_at < now() - interval '168 hours'
+                ORDER BY created_at LIMIT 5000
+            )",
+        )
+        .execute(&self.pool)
+        .await?
+        .rows_affected())
+    }
+
     /// Surface agents stuck in an active state with no recent updates as
     /// `agent_stale_warning` events. Observation-only: the watcher must not
     /// transition agent or run state itself. The scheduler is the single
@@ -393,10 +418,19 @@ impl Watcher {
             r#"
             SELECT agent_id, agent_name, current_state,
                    context_tokens, metadata, created_at, updated_at, persona
-            FROM agents
+            FROM agents a
             WHERE archived_at IS NULL
               AND current_state IN ('executing', 'waiting_tool', 'planning', 'context_flush')
               AND updated_at < now() - make_interval(secs => $1)
+              -- Watcher ticks are serialized by WATCHER_LOCK_ID. Use the
+              -- agent/time index and warn once per unchanged heartbeat.
+              AND NOT EXISTS (
+                  SELECT 1 FROM events e
+                  WHERE e.agent_id = a.agent_id
+                    AND e.created_at >= a.updated_at
+                    AND e.event_kind = 'agent_stale_warning'
+                    AND (e.payload->>'last_update')::timestamptz = a.updated_at
+              )
             "#,
         )
         .bind(stale_threshold as f64)
@@ -427,6 +461,7 @@ impl Watcher {
                 .await
             {
                 tracing::warn!(error = %e, "failed to emit agent_stale_warning event");
+                continue;
             }
             count += 1;
         }
@@ -487,6 +522,9 @@ impl Watcher {
 
         let mut n = 0u64;
         for a in candidates {
+            if !crate::host::is_local(&a.agent_name) {
+                continue;
+            }
             let worktree = repo_root.join(".ygg/worktrees").join(&a.agent_name);
             // No worktree → not a `ygg spawn` agent → leave alone.
             if !worktree.exists() {
@@ -573,6 +611,9 @@ impl Watcher {
         let workers = repo.list_cleanable().await.unwrap_or_default();
         let mut n = 0u64;
         for w in workers {
+            if !crate::host::local_worker(&w.tmux_session, &w.tmux_window) {
+                continue;
+            }
             // Two independent, idempotent cleanup steps, each guarded by its
             // own one-shot flag so a cleaned row drains out of list_cleanable
             // instead of re-matching every tick.

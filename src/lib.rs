@@ -5,6 +5,7 @@ pub mod cli;
 pub mod config;
 pub mod db;
 pub mod executor;
+pub mod host;
 pub mod interrupt;
 pub mod knowledge;
 pub mod lock;

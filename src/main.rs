@@ -3,14 +3,15 @@ use clap::{Parser, Subcommand};
 /// Resolve the canonical agent name. Explicit `--agent` wins; falls back to
 /// YGG_AGENT_NAME env, then the current directory's basename, then "ygg".
 fn resolve_agent_arg(agent: Option<String>) -> String {
-    agent
-        .or_else(|| std::env::var("YGG_AGENT_NAME").ok())
-        .unwrap_or_else(|| {
-            std::env::current_dir()
-                .ok()
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                .unwrap_or_else(|| "ygg".to_string())
-        })
+    if let Some(name) = agent {
+        return name;
+    }
+    ygg::host::local_name(std::env::var("YGG_AGENT_NAME").ok().unwrap_or_else(|| {
+        std::env::current_dir()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| "ygg".to_string())
+    }))
 }
 
 /// Accept priority as either an integer (0..=4) or a beads-style `P0`..`P4`.
@@ -38,7 +39,7 @@ fn parse_priority(s: &str) -> Result<i16, String> {
 #[command(
     name = "ygg",
     version,
-    about = "Yggdrasil — High-density agent orchestrator"
+    about = "Yggdrasil — agent messaging and shared work"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -265,7 +266,8 @@ enum Commands {
         name: Option<String>,
     },
 
-    /// Launch the TUI dashboard
+    /// Open messages, agent contacts, tasks and locks
+    #[command(visible_alias = "dash")]
     Dashboard,
 
     /// Recover orphaned agents stuck in active states
@@ -1251,6 +1253,7 @@ fn dashboard_log_file(command: &Option<Commands>) -> Option<std::fs::File> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    ygg::host::initialize()?;
 
     // Route tracing to a log file — not stderr — while the dashboard owns the
     // terminal. The dashboard runs in ratatui's alternate screen and spawns a
@@ -1587,14 +1590,7 @@ async fn main() -> anyhow::Result<()> {
         } => {
             let config = ygg::config::AppConfig::from_env()?;
             let pool = ygg::db::connect(&config.database).await?;
-            let from_name = from.unwrap_or_else(|| {
-                std::env::var("YGG_AGENT_NAME").ok().unwrap_or_else(|| {
-                    std::env::current_dir()
-                        .ok()
-                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                        .unwrap_or_else(|| "ygg".to_string())
-                })
-            });
+            let from_name = resolve_agent_arg(from);
             let joined = body.join(" ");
             ygg::cli::chat_cmd::execute(&pool, &from_name, &joined, to.as_deref(), last, push)
                 .await?;
@@ -1602,14 +1598,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::Msg { action } => {
             let config = ygg::config::AppConfig::from_env()?;
             let pool = ygg::db::connect(&config.database).await?;
-            let default_agent = || {
-                std::env::var("YGG_AGENT_NAME").ok().unwrap_or_else(|| {
-                    std::env::current_dir()
-                        .ok()
-                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                        .unwrap_or_else(|| "ygg".to_string())
-                })
-            };
+            let default_agent = || resolve_agent_arg(None);
             match action {
                 MsgAction::Send {
                     to,
@@ -1653,14 +1642,7 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Commands::StopCheck { agent } => {
-            let agent_name = agent
-                .or_else(|| std::env::var("YGG_AGENT_NAME").ok())
-                .unwrap_or_else(|| {
-                    std::env::current_dir()
-                        .ok()
-                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                        .unwrap_or_else(|| "ygg".to_string())
-                });
+            let agent_name = resolve_agent_arg(agent);
             let config = ygg::config::AppConfig::from_env()?;
             let pool = ygg::db::connect(&config.database).await?;
             ygg::cli::stop_check::execute(&pool, &agent_name).await?;
@@ -1847,27 +1829,13 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Commands::Prime { agent, transcript } => {
-            let agent_name = agent
-                .or_else(|| std::env::var("YGG_AGENT_NAME").ok())
-                .unwrap_or_else(|| {
-                    std::env::current_dir()
-                        .ok()
-                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                        .unwrap_or_else(|| "ygg".to_string())
-                });
+            let agent_name = resolve_agent_arg(agent);
             ygg::cli::prime::execute(&agent_name, transcript.as_deref()).await?;
         }
         Commands::Task { action } => {
             let config = ygg::config::AppConfig::from_env()?;
             let pool = ygg::db::connect(&config.database).await?;
-            let default_agent = || {
-                std::env::var("YGG_AGENT_NAME").ok().unwrap_or_else(|| {
-                    std::env::current_dir()
-                        .ok()
-                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                        .unwrap_or_else(|| "ygg".to_string())
-                })
-            };
+            let default_agent = || resolve_agent_arg(None);
             match action {
                 TaskAction::Create {
                     title,
@@ -2281,14 +2249,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::Plan { action } => {
             let config = ygg::config::AppConfig::from_env()?;
             let pool = ygg::db::connect(&config.database).await?;
-            let default_agent = || {
-                std::env::var("YGG_AGENT_NAME").ok().unwrap_or_else(|| {
-                    std::env::current_dir()
-                        .ok()
-                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                        .unwrap_or_else(|| "ygg".to_string())
-                })
-            };
+            let default_agent = || resolve_agent_arg(None);
             match action {
                 PlanAction::Create {
                     title,
@@ -2602,15 +2563,7 @@ async fn main() -> anyhow::Result<()> {
         Commands::AgentTool { tool, agent } => {
             let config = ygg::config::AppConfig::from_env()?;
             let pool = ygg::db::connect(&config.database).await?;
-            let agent_name = agent
-                .clone()
-                .or_else(|| std::env::var("YGG_AGENT_NAME").ok())
-                .unwrap_or_else(|| {
-                    std::env::current_dir()
-                        .ok()
-                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                        .unwrap_or_else(|| "ygg".to_string())
-                });
+            let agent_name = resolve_agent_arg(agent);
             ygg::cli::agent_cmd::set_tool(&pool, &agent_name, &tool).await?;
         }
         Commands::Hook { action } => {

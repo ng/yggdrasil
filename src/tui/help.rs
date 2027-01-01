@@ -73,6 +73,10 @@ pub fn pane_keys(active: &str) -> &'static [KeyHint] {
         ],
         "Dag" => &[
             KeyHint {
+                keys: "m",
+                effect: "message assignee or creator",
+            },
+            KeyHint {
                 keys: "↑↓",
                 effect: "scroll",
             },
@@ -111,6 +115,10 @@ pub fn pane_keys(active: &str) -> &'static [KeyHint] {
         ],
         "Tasks" => &[
             KeyHint {
+                keys: "m",
+                effect: "message assignee or creator",
+            },
+            KeyHint {
                 keys: "↑↓",
                 effect: "select",
             },
@@ -147,12 +155,16 @@ pub fn pane_keys(active: &str) -> &'static [KeyHint] {
         ],
         "Locks" => &[
             KeyHint {
+                keys: "m",
+                effect: "message lock holder",
+            },
+            KeyHint {
                 keys: "↑↓",
                 effect: "select",
             },
             KeyHint {
                 keys: "r",
-                effect: "release",
+                effect: "release your own lease",
             },
         ],
         "Runs" => &[
@@ -185,16 +197,28 @@ pub fn pane_keys(active: &str) -> &'static [KeyHint] {
         }],
         "Chat" => &[
             KeyHint {
+                keys: "f",
+                effect: "cycle Recent, Inbox, Sent and Broadcasts",
+            },
+            KeyHint {
+                keys: "r",
+                effect: "reply to the other agent",
+            },
+            KeyHint {
+                keys: "b / a",
+                effect: "write a broadcast / claim selected broadcast",
+            },
+            KeyHint {
                 keys: "↑↓",
                 effect: "scroll messages",
             },
             KeyHint {
                 keys: "c",
-                effect: "compose (@agent msg = directed, plain = broadcast)",
+                effect: "search agents and compose a direct message",
             },
             KeyHint {
                 keys: "Enter",
-                effect: "detail (directed) / claim (broadcast)",
+                effect: "read message (↑↓ to scroll)",
             },
             KeyHint {
                 keys: "/",
