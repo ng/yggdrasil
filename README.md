@@ -196,7 +196,9 @@ and other event types are retained. Cleanup runs only when the watcher ticks.
                                 +------------------+
 ```
 
-Run `ygg hook install --claude --codex` to connect both clients, then
+If you installed Yggdrasil in WSL, use the [PowerShell commands](docs/inbox-hooks.md#windows-and-wsl)
+to connect both Windows clients. In a shell where `ygg` is on your PATH,
+run `ygg hook install --claude --codex`, then
 `ygg hook status` to check registration. Review new hooks in Codex with
 `/hooks`. The Rust CLI tracks sessions, delivers messages, heartbeats running
 tasks and coordinates file edits. See [native lifecycle hooks](docs/inbox-hooks.md)
