@@ -20,6 +20,8 @@ pub enum TaskRow {
 pub struct TasksView {
     pub flash: String,
     pub detail_open: bool,
+    pub show_all: bool,
+    older_hidden: usize,
     pub rows: Vec<TaskRow>,
     pub state: TableState,
     pub last_status: String,
@@ -44,6 +46,8 @@ impl TasksView {
         let mut st = TableState::default();
         st.select(Some(0));
         Self {
+            show_all: false,
+            older_hidden: 0,
             rows: vec![],
             state: st,
             last_status: String::new(),
@@ -186,9 +190,18 @@ impl TasksView {
             }
         }
 
+        self.older_hidden = 0;
+        let cutoff = chrono::Utc::now() - chrono::Duration::days(30);
         let mut ready: Vec<(String, Task)> = tasks
             .into_iter()
             .filter(|t| !blocked.contains(&t.task_id))
+            .filter(|t| {
+                let keep = self.show_all || t.updated_at >= cutoff;
+                if !keep {
+                    self.older_hidden += 1;
+                }
+                keep
+            })
             .filter_map(|t| {
                 let p = prefix_by_repo.get(&t.repo_id).cloned()?;
                 Some((p, t))
@@ -304,11 +317,12 @@ impl TasksView {
 
     pub fn render(&mut self, frame: &mut Frame, area: Rect) {
         let base = format!(
-            " Unblocked tasks · {} · All repos ",
+            " Unblocked tasks · {} · {} ",
             self.rows
                 .iter()
                 .filter(|r| matches!(r, TaskRow::Task { .. }))
-                .count()
+                .count(),
+            age_label(self.show_all, self.older_hidden)
         );
         let title = if let Some((_, label)) = &self.pending_delete {
             format!("{base} ·  DELETE {label}? y / any=cancel")
@@ -323,6 +337,14 @@ impl TasksView {
             return;
         }
 
+        if self.rows.is_empty() && self.older_hidden > 0 {
+            frame.render_widget(
+                Paragraph::new(" No recent ready tasks. Press A to include older work.")
+                    .block(Block::bordered().title(title)),
+                area,
+            );
+            return;
+        }
         if self.rows.is_empty() {
             let lines = vec![
                 Line::from(""),
@@ -497,4 +519,12 @@ fn render_tasks_loading(frame: &mut Frame, area: Rect, title: &str) {
         .block(block)
         .alignment(Alignment::Center);
     frame.render_widget(para, area);
+}
+
+pub(super) fn age_label(all: bool, hidden: usize) -> String {
+    if all {
+        "All repos · All ages · A Recent".into()
+    } else {
+        format!("All repos · 30d · {hidden} hidden · A All")
+    }
 }

@@ -55,6 +55,10 @@ pub fn pane_keys(active: &str) -> &'static [KeyHint] {
     match active {
         "Fleet" => &[
             KeyHint {
+                keys: "[ / ]",
+                effect: "previous / next host",
+            },
+            KeyHint {
                 keys: "↑↓",
                 effect: "select agent",
             },
@@ -90,6 +94,10 @@ pub fn pane_keys(active: &str) -> &'static [KeyHint] {
             },
         ],
         "Dag" => &[
+            KeyHint {
+                keys: "A",
+                effect: "toggle recent work / all ages",
+            },
             KeyHint {
                 keys: "m",
                 effect: "message assignee or creator",
@@ -132,6 +140,10 @@ pub fn pane_keys(active: &str) -> &'static [KeyHint] {
             },
         ],
         "Tasks" => &[
+            KeyHint {
+                keys: "A",
+                effect: "toggle recent work / all ages",
+            },
             KeyHint {
                 keys: "m",
                 effect: "message assignee or creator",

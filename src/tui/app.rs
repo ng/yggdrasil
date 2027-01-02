@@ -794,6 +794,27 @@ impl App {
                 self.runs.cycle_filter();
                 let _ = self.runs.refresh(pool).await;
             }
+            KeyCode::Char('[' | ']') if self.active_view == ActiveView::Fleet => {
+                self.fleet.jump_host(code == KeyCode::Char(']'))
+            }
+            KeyCode::Char('A')
+                if matches!(self.active_view, ActiveView::Dag | ActiveView::Tasks) =>
+            {
+                self.tasks.show_all = !self.tasks.show_all;
+                self.dag.show_all = self.tasks.show_all;
+                let result = if self.active_view == ActiveView::Tasks {
+                    self.tasks.refresh(pool).await
+                } else {
+                    self.dag.refresh(pool).await
+                };
+                if result.is_err() {
+                    self.push_toast(
+                        "Could not refresh tasks",
+                        ToastSeverity::Warn,
+                        Duration::from_secs(3),
+                    );
+                }
+            }
             KeyCode::Tab | KeyCode::Right => self.cycle_view(1),
             KeyCode::BackTab | KeyCode::Left => self.cycle_view(-1),
             KeyCode::Char('f') if self.active_view == ActiveView::Logs => {
@@ -1107,7 +1128,7 @@ impl App {
                 .areas(title);
         frame.render_widget(
             Line::from(vec![
-                Span::raw(" ✦ Yggdrasil ").bold().cyan(),
+                Span::raw(" ✦ yggdrasil ").bold().cyan(),
                 Span::raw(" /  ").dark_gray(),
                 Span::raw(&self.agent_name).gray(),
             ]),
@@ -1135,7 +1156,7 @@ impl App {
         tabs.push(Span::raw(" ? More ").cyan());
         frame.render_widget(Line::from(tabs), nav);
         let pane_hint = match self.active_view {
-            ActiveView::Fleet => "↑↓ Select   m Message   C Conversations",
+            ActiveView::Fleet => "↑↓ Agent   [ ] Host   m Message   C Conversations",
             ActiveView::Dashboard => "↑↓ Select   m Message   S Sessions   w Workers",
             ActiveView::Dag => "↑↓ Select   Enter Details   m Contact   s Sort   f Focus",
             ActiveView::Tasks => "↑↓ Select   Enter Details   m Contact   e Rename   r Run",
