@@ -209,6 +209,34 @@ async fn test_msg_send_inbox_mark_read() {
     assert_eq!(unread[1].body, "hello 2");
     assert_eq!(unread[0].from_agent_name, "test-msg-sender");
 
+    // A concurrent arrival with the same timestamp must remain unread.
+    sqlx::query("INSERT INTO events (event_kind, agent_name, recipient_agent_id, payload, created_at)
+                 SELECT 'message', agent_name, recipient_agent_id, jsonb_build_object('body','late'), created_at
+                 FROM events WHERE id = $1")
+        .bind(unread[1].id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let ids = [unread[0].id, unread[1].id];
+    ygg::cli::msg_cmd::acknowledge(&pool, "test-msg-sender", &ids)
+        .await
+        .unwrap();
+    assert_eq!(
+        ygg::cli::msg_cmd::inbox(&pool, "test-msg-recipient", false)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+    ygg::cli::msg_cmd::acknowledge(&pool, "test-msg-recipient", &ids)
+        .await
+        .unwrap();
+    let remaining = ygg::cli::msg_cmd::inbox(&pool, "test-msg-recipient", false)
+        .await
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].body, "late");
+
     ygg::cli::msg_cmd::mark_read(&pool, "test-msg-recipient")
         .await
         .unwrap();
@@ -217,11 +245,11 @@ async fn test_msg_send_inbox_mark_read() {
         .unwrap();
     assert!(post.is_empty(), "inbox empty after mark_read");
 
-    // But --all should still return both.
+    // History includes acknowledged messages.
     let all = ygg::cli::msg_cmd::inbox(&pool, "test-msg-recipient", true)
         .await
         .unwrap();
-    assert_eq!(all.len(), 2);
+    assert_eq!(all.len(), 3);
 
     // Missing recipient errors (no_spawn=true to test the error path;
     // send() with no_spawn=false auto-spawns the recipient since PR #70).

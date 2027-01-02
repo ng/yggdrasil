@@ -189,14 +189,11 @@ and other event types are retained. Cleanup runs only when the watcher ticks.
                                 +------------------+
 ```
 
-Hooks (installed by `ygg init` as native `ygg hook <event>` handlers) currently
-fire at Claude Code lifecycle events. Codex CLI integration is being added at
-the same hook boundary; see [docs/codex-integration.md](docs/codex-integration.md).
-
-- **SessionStart / PreCompact** -> `ygg prime` -- emits agent context as markdown
-- **UserPromptSubmit** -> delivers unread agent-to-agent messages, records token stats
-- **Stop** -> `ygg run capture-outcome` + `ygg stop-check` -- records task-run outcome, blocks premature worker exit
-- **PreToolUse** -> `ygg lock` / `ygg agent-tool` -- enforces resource leases, records tool usage
+Run `ygg hook install --claude --codex` to connect both clients, then
+`ygg hook status` to check registration. Review new hooks in Codex with
+`/hooks`. The Rust CLI tracks sessions, delivers messages, heartbeats running
+tasks and coordinates file edits. See [native lifecycle hooks](docs/inbox-hooks.md)
+for WSL, permissions, compaction checkpoints and removal.
 
 Managed database installations also run `ygg db serve` to keep PostgreSQL alive between CLI invocations. The optional `ygg watcher` handles heartbeats and lock expiry; `ygg scheduler` dispatches work. External PostgreSQL remains operator-managed.
 

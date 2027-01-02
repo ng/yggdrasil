@@ -528,7 +528,7 @@ enum Commands {
         agent: Option<String>,
     },
 
-    /// Handle Claude Code lifecycle hooks natively (replaces shell scripts)
+    /// Install, inspect and run Claude Code and Codex lifecycle hooks
     Hook {
         /// The hook event type
         #[clap(subcommand)]
@@ -636,8 +636,7 @@ enum MsgAction {
         #[arg(long)]
         all: bool,
     },
-    /// Advance the cursor so inbox is empty until the next message arrives.
-    /// Called by the prompt-submit hook after injection.
+    /// Mark the current unread page (up to 200 messages) as read.
     MarkRead {
         #[arg(short, long)]
         agent: Option<String>,

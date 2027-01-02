@@ -56,7 +56,8 @@ function connection(name) {
       process.env.YGG_BIN || "/home/ng/.cargo/bin/ygg", ...args] : args;
     execFile(command, argv, { timeout: 10000, windowsHide: true,
       env: { ...process.env, YGG_USER: user } }, (error, out, err) => {
-      if (!error && out.split(/\r?\n/).includes("Agent: " + name)) done("🟢" + label);
+      const unread = Number(out.match(/^  Unread:\s*(\d+)/m)?.[1] || 0);
+      if (!error && out.split(/\r?\n/).includes("Agent: " + name)) done("🟢" + label + (unread ? " ✉ " + unread : ""));
       else if (err.includes("agent '" + name + "' not found")) done("🟡" + label + " unknown");
       else done("🔴" + label + " offline");
     });
