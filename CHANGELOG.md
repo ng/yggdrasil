@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/ng/yggdrasil/compare/v0.1.1...v0.1.2) - 2027-01-02
+
+### Other
+
+- Stop the status line from opening a database connection on every refresh ([#137](https://github.com/ng/yggdrasil/pull/137))
+- Explain how Windows clients run Yggdrasil hooks through WSL ([#136](https://github.com/ng/yggdrasil/pull/136))
+- Group fleet by host, graph message activity and focus tasks on recent work ([#135](https://github.com/ng/yggdrasil/pull/135))
+- Install native Yggdrasil lifecycle hooks for Claude Code and Codex CLI ([#133](https://github.com/ng/yggdrasil/pull/133))
+- Put messages and read-only fleet activity first in the dashboard ([#134](https://github.com/ng/yggdrasil/pull/134))
+- Make messaging the dashboard home and coordinate tasks and leases across hosts ([#131](https://github.com/ng/yggdrasil/pull/131))
+- Add a Claude Code status line showing the session's ygg identity ([#132](https://github.com/ng/yggdrasil/pull/132))
+- Connect Yggdrasil to Neon, support remote inboxes and add the Codex status bar ([#130](https://github.com/ng/yggdrasil/pull/130))
+- Ignore .claude/settings.local.json so it can't be committed on machines without the global ignore ([#129](https://github.com/ng/yggdrasil/pull/129))
+- Refresh endpoint identity marker so macOS tmp_cleaner cannot strand a live cluster
+
 ## [0.1.1](https://github.com/ng/yggdrasil/compare/v0.1.0...v0.1.1) - 2026-11-02
 
 ### Added
