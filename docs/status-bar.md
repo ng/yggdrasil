@@ -95,6 +95,8 @@ node "$HOME/.claude/statusline.js" --bind NAME
 ```
 
 The binding is stored under `~/.claude/ygg/<session-id>.name`, independent of
-Codex. The standalone Rust `ygg bar` command has its own output format.
+Codex. The standalone Rust `ygg bar` command has its own output format. Its
+sessions share one snapshot per machine, read from the database at most every
+30 seconds, so agent state and lock counts can lag by that much.
 For either client, switch between two sessions in one checkout and verify
 that the name and connection state follow the displayed session.

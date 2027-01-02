@@ -2242,8 +2242,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::Bar => {
             let config = ygg::config::AppConfig::from_env()?;
-            let pool = ygg::db::connect(&config.database).await?;
-            ygg::cli::bar_cmd::execute(&pool).await?;
+            ygg::cli::bar_cmd::execute(&config).await?;
         }
         Commands::Plan { action } => {
             let config = ygg::config::AppConfig::from_env()?;
