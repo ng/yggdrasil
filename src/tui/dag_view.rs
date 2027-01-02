@@ -47,6 +47,8 @@ pub enum AgentFilter {
 }
 
 pub struct DagView {
+    pub show_all: bool,
+    older_hidden: usize,
     pub rows: Vec<RenderRow>,
     pub state: ListState,
     pub repo_name: String,
@@ -104,6 +106,8 @@ impl DagView {
         let mut st = ListState::default();
         st.select(Some(0));
         Self {
+            show_all: false,
+            older_hidden: 0,
             rows: vec![],
             state: st,
             repo_name: String::new(),
@@ -337,6 +341,7 @@ impl DagView {
             )
             .await?;
 
+        self.older_hidden = 0;
         if unfiltered_open.is_empty() {
             self.rows.clear();
             self.known_assignees.clear();
@@ -404,6 +409,13 @@ impl DagView {
             allowed = Some(keep);
         }
 
+        let cutoff = chrono::Utc::now() - chrono::Duration::days(30);
+        let mut visible: HashSet<_> = unfiltered_open
+            .iter()
+            .filter(|t| self.show_all || t.updated_at >= cutoff)
+            .map(|t| t.task_id)
+            .collect();
+        include_blockers(&mut visible, &edges_all);
         let all_open: Vec<Task> = unfiltered_open
             .into_iter()
             .filter(|t| {
@@ -419,6 +431,13 @@ impl DagView {
                     .as_ref()
                     .map(|s| s.contains(&t.task_id))
                     .unwrap_or(true)
+            })
+            .filter(|task| {
+                let keep = visible.contains(&task.task_id);
+                if !keep {
+                    self.older_hidden += 1;
+                }
+                keep
             })
             .collect();
 
@@ -540,11 +559,12 @@ impl DagView {
 
     pub fn render(&mut self, frame: &mut Frame, area: Rect) {
         let title = format!(
-            " {} open · All repos  /  Sort by {}{} ",
+            " {} open · {}  /  Sort by {}{} ",
             self.rows
                 .iter()
                 .filter(|r| matches!(r, RenderRow::Task { .. }))
                 .count(),
+            super::tasks_view::age_label(self.show_all, self.older_hidden),
             self.sort.label(),
             self.filter_description()
         );
@@ -554,6 +574,16 @@ impl DagView {
             return;
         }
 
+        if self.rows.is_empty() && self.older_hidden > 0 {
+            frame.render_widget(
+                ratatui::widgets::Paragraph::new(
+                    " No recent matches. Press A to include older work.",
+                )
+                .block(Block::bordered().title(title)),
+                area,
+            );
+            return;
+        }
         if self.rows.is_empty() {
             let lines: Vec<Line> = vec![
                 Line::from(""),
@@ -1173,4 +1203,26 @@ fn render_dag_loading(frame: &mut Frame, area: Rect, title: &str) {
         .block(block)
         .alignment(Alignment::Center);
     frame.render_widget(para, area);
+}
+
+fn include_blockers(visible: &mut HashSet<Uuid>, edges: &[(Uuid, Uuid)]) {
+    let mut blockers = HashMap::<Uuid, Vec<Uuid>>::new();
+    for &(task, blocker) in edges {
+        blockers.entry(task).or_default().push(blocker);
+    }
+    let mut stack = visible.iter().copied().collect::<Vec<_>>();
+    while let Some(id) = stack.pop() {
+        for &dep in blockers.get(&id).into_iter().flatten() {
+            if visible.insert(dep) {
+                stack.push(dep);
+            }
+        }
+    }
+}
+#[test]
+fn older_dependencies_stay_visible_without_unrelated_backlog() {
+    let [a, b, c, d] = [(); 4].map(|_| Uuid::new_v4());
+    let mut visible = HashSet::from([a]);
+    include_blockers(&mut visible, &[(a, b), (b, c), (c, a), (d, c)]);
+    assert_eq!(visible, HashSet::from([a, b, c]));
 }

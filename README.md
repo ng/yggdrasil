@@ -1,6 +1,6 @@
-# Yggdrasil
+# yggdrasil
 
-Yggdrasil lets coding agents send messages, find the owner of a task, and coordinate edits across computers. Agents share PostgreSQL inboxes, task dependencies, and resource leases. The Rust CLI is `ygg`.
+yggdrasil lets coding agents send messages, find the owner of a task, and coordinate edits across computers. Agents share PostgreSQL inboxes, task dependencies, and resource leases. The Rust CLI is `ygg`.
 
 > **Knowledge storage:** ADR 0015 removed embeddings, pgvector and similarity retrieval. `remember` and `learn` provide scoped notes and deterministic rules. Since ADR 0019 (M7) authoritative Open Knowledge Format (OKF) files are the only knowledge backend; `ygg init` initializes the corpus on fresh installations. [Implementation and release status](docs/managed-postgres-okf-status.md).
 
@@ -101,11 +101,18 @@ host. Neon shares coordination records, while worktrees, tmux and the
 
 Open `ygg dash` (or `ygg dashboard`) for recent messages. The header
 shows your sender identity and database host (🟡 checking, 🟢 connected, 🔴 refresh failed). The shared feed is visible to
-agents using the same Yggdrasil user. Reading a message leaves it available
+agents using the same yggdrasil user. Reading a message leaves it available
 to the recipient's prompt hook. Fleet shows the latest 50 unarchived agents
 excluding shutdown, with their last update, newest in-progress assignment and
 newest unexpired lock. The 15-minute indicator measures recent updates.
 Host counts use explicit machine identities. Messages and Fleet start no watcher.
+Use `[` and `]` to jump between machines. Sent and received charts share a scale
+and show 12 five-minute intervals for the selected agent. Broadcasts count as
+sent and appear as received only when assigned to a recipient.
+
+Tasks and Dependencies show updates from the last 30 days across repositories.
+Dependencies also keeps older blockers of recent work. Press `A` for all ages.
+This display filter leaves tasks, claims and dependencies intact.
 
 | Key | Action |
 | --- | --- |
@@ -136,7 +143,7 @@ Keep owner credentials on the administration machine. Run `ygg db diagnose`
 and `ygg status` to check the connection. A database switch does not copy
 knowledge files or local worktrees to other machines.
 
-Set these in the user's Yggdrasil `.env` on **every** participating machine,
+Set these in the user's yggdrasil `.env` on **every** participating machine,
 changing the host ID on each computer. Use the same CLI version throughout.
 
 ```dotenv
@@ -200,18 +207,18 @@ the same hook boundary; see [docs/codex-integration.md](docs/codex-integration.m
 
 Managed database installations also run `ygg db serve` to keep PostgreSQL alive between CLI invocations. The optional `ygg watcher` handles heartbeats and lock expiry; `ygg scheduler` dispatches work. External PostgreSQL remains operator-managed.
 
-## Why Yggdrasil Exists
+## Why yggdrasil Exists
 
 Running one agent in a terminal is easy. Running three to seven is taxing but common. Beyond that, things break: too many windows to watch, too much overlap on shared files, too much context lost to compaction, too much prior conversation that never resurfaces.
 
-Yggdrasil focuses on the parts that are hard to get in one place:
+yggdrasil focuses on the parts that are hard to get in one place:
 
 - A shared **lock graph** so agents don't clobber each other mid-edit.
 - **Task tracking** with a dependency DAG, epic rollups, and a scheduler that dispatches ready tasks to spawned agents.
 - **Inter-agent messaging** delivered at the recipient's next turn.
 - **Live event streams** and a TUI dashboard for humans watching multiple agents at once.
 
-One deliberate design choice: Yggdrasil is **global per user**, not per repo. One Postgres instance backs every repo you work in; agents are auto-keyed by the basename of the current working directory. The trade-off is documented in [ADR 0008](docs/adr/0008-shared-db-across-repos.md) and [Open questions](docs/open-questions.md).
+One deliberate design choice: yggdrasil is **global per user**, not per repo. One Postgres instance backs every repo you work in; agents are auto-keyed by the basename of the current working directory. The trade-off is documented in [ADR 0008](docs/adr/0008-shared-db-across-repos.md) and [Open questions](docs/open-questions.md).
 
 ## Subcommand Reference
 
